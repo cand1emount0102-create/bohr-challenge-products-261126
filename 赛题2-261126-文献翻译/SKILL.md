@@ -3,7 +3,7 @@ name: evidence-literature-translate
 description: "Translate scientific literature into a paragraph-aligned bilingual result.json with locked terminology, complete coverage of the declared segment range, preserved numbers/units/formulas/citations, and assertion-level verification. Use when asked to translate a paper or passage, produce bilingual alignment, enforce a glossary, or verify a translation against the source. Built from real failure cases where a skill missed 19 segments and reported false 100% coverage."
 ---
 
-# Evidence-bound literature translation (Q2, v1)
+# Evidence-bound literature translation (Q2, v5)
 
 Translate one scientific document into a **paragraph-aligned bilingual `result.json`** where every translated segment maps back to its source, terminology is locked by a script-enforced glossary, and the coverage denominator comes from the **external declared range** — not from what you happened to extract.
 
@@ -20,11 +20,14 @@ Translate one scientific document into a **paragraph-aligned bilingual `result.j
 7. **Empty `uncertain` must be earned — and coverage it thoroughly.** If any segment is untranslated, image-only, has an unexplained id, a unit not stated in the source, or required a guess, it must appear in `uncertain`. Declare at minimum: image-only figure captions, flattened table layouts, unexpanded abbreviations (`MC`, `Si Text`), unit ambiguities (e.g. a CI given without unit), and the segment-numbering convention. State the `case_id` source in `sources`.
 8. **Do not guess.** Untranslatable, unreadable or conflicting segments get `status: "untranslated"`/`"unreadable"` with a reason — never a plausible invention.
 9. **Single source for determined fields.** If the script assigns a segment id, a locked term, or a number, do not overwrite it by hand.
+10. **`output_contract` is law.** `result.json` must contain **every** field declared in `/input/case.json`'s `output_contract`, with the exact field names/shapes. Extra fields are fine; a missing contract field is a completeness failure. Check field names before finishing.
+11. **Budget discipline on bookkeeping.** `sources` lists only real input materials actually read (paper files, case.json, task.md) — never your own SKILL.md, scripts, audit scripts, review notes, or local paths. Keep the audit short and LAST; do not build long per-segment review tables that crowd out translation (a real case lost 72→52 that way).
 
 ## Workflow
 
 ### Step 0 — Read the contract and define the range
 Read `/input/case.json` and `task.md`. Identify: `case_id`, the **declared segment range** (`segment_ids` / `declared_segments` / explicit page-paragraph scope), the `output_contract` fields, and material paths. If the declared range is only described in prose, write an explicit id list into your working copy — this is the denominator.
+- **Write down the `output_contract` field names verbatim.** Before finishing, confirm your `result.json` has every contract key. Use the contract's own field names — do not assume a fixed `segments` key if the contract says `paragraphs`.
 
 ### Step 1 — Extract terms into a glossary (script-friendly)
 Scan the source for repeated domain terms (capitalised multiword phrases, abbreviations). Produce a glossary JSON:
@@ -59,7 +62,7 @@ The script checks, against the **external** declared range:
 
 ### Step 5 — Honest status and provenance
 `status`: `ok` (all declared segments translated + audited), `partial` (some untranslated, listed in `uncertain` with reasons), `unreadable`/`tool_missing` (exact blocker).
-Always include `sources`, `uncertain`, `change_records` (any term/translation you revised and why).
+Always include `sources`, `uncertain`, `change_records` — but `sources` must list **only real input materials** (paper files, case.json, task.md), never your own skill files, scripts, audit scripts or local paths; those are scaffolding, not evidence. Keep `change_records` to actual revisions only.
 
 ## result.json shape (example — illustrative only, not a real case)
 
