@@ -41,6 +41,17 @@ def check(result, manifest=None):
         blocks = []
     stats["n_blocks"] = len(blocks)
 
+    # geometry mode: "bbox" (default) or "text-only" when only pypdf/stdlib worked.
+    extraction = result.get("extraction") if isinstance(result.get("extraction"), dict) else {}
+    geometry = extraction.get("geometry") or result.get("geometry") or "bbox"
+    text_only = geometry == "text-only"
+    if text_only:
+        # a text-only run must say so in uncertain, otherwise it is silently weaker evidence
+        blob = json.dumps(result.get("uncertain") or [], ensure_ascii=False).lower()
+        if not ("bbox" in blob or "bounding box" in blob):
+            warnings.append("geometry=text-only but uncertain does not mention bbox unavailability")
+    stats["geometry"] = geometry
+
     # collect stable ids
     ids = set()
     id_to_block = {}
@@ -69,7 +80,12 @@ def check(result, manifest=None):
             errors.append(f"block[{i}] evidence.page invalid")
         bbox = ev.get("bbox")
         if not (isinstance(bbox, list) and len(bbox) == 4):
-            errors.append(f"block[{i}] evidence.bbox malformed")
+            if text_only and bbox in (None, []):
+                # acceptable only in a declared text-only run, and only with a locatable quote
+                if not str(ev.get("quote", "")).strip():
+                    errors.append(f"block[{i}] text-only evidence needs a verbatim quote when bbox is absent")
+            else:
+                errors.append(f"block[{i}] evidence.bbox malformed")
 
     # answers reference blocks by stable id, not index
     answer = result.get("answer", {})
@@ -82,8 +98,10 @@ def check(result, manifest=None):
             if bid and bid not in ids:
                 errors.append(f"answer[{q}].evidence.block_id {bid!r} not found in blocks")
             col = ev.get("column")
-            if col not in ("left", "right", "full"):
-                errors.append(f"answer[{q}].evidence.column missing/invalid: {col!r}; use left/right/full")
+            if col not in ("left", "right", "full", "unknown"):
+                errors.append(f"answer[{q}].evidence.column missing/invalid: {col!r}; use left/right/full (unknown only when geometry is text-only)")
+            elif col == "unknown" and not text_only:
+                errors.append(f"answer[{q}].evidence.column 'unknown' is only allowed in a declared text-only run")
             # answer.value must be self-contained: if it is just a number, likely incomplete
             val = payload.get("value") if isinstance(payload, dict) else None
             if isinstance(val, str) and val != "not reported" and len(val) < 8:
