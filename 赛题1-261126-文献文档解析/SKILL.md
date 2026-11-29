@@ -3,11 +3,12 @@ name: evidence-paper-parse
 description: "Parse a scientific PDF into a structured, evidence-bound result.json for the literature-document-parsing task. Use when asked to read, parse, extract, or answer questions from a scientific paper/PDF, especially when results must be traceable to page, block, table cell, or formula. Produces ordered text blocks with page+bbox evidence, a multi-level section outline, tables with row/column geometry, an explicit uncertain list, and a validated result.json."
 ---
 
-# Evidence-bound paper parsing (Q1, v2)
+# Evidence-bound paper parsing (Q1, v6)
 
 This skill turns one scientific PDF into a single `result.json` whose every claim can be traced back to a page and a bounding box. It is designed for a weak agent with a fixed budget (64 requests / 900 s / 16384 tokens per reply): do the deterministic geometry work with scripts, and spend model calls only on semantic decisions.
 
-> **v2 change:** v1 induced the agent to add structure the source did not contain (inferred merged cells, guessed tool behaviour). v2's central rule is **restraint**: represent only what is in the material, and label anything inferred as inferred. Correctness and honesty beat decoration.
+> **v6 change (backend chain):** v5 stopped with `tool_missing` unless poppler `pdftotext` or PyMuPDF was installed — a single missing binary threw away the whole 40-point "actual effect" block. v6 adds two text-only backends (`pypdf`, then a pure-stdlib content-stream reader) so a real PDF is still parsed when no geometry library exists. Text-only runs keep **page + verbatim quote** evidence and declare `extraction.geometry = "text-only"`; coordinates are never invented.
+> **v2 change (kept):** restraint. Represent only what is in the material, and label anything inferred as inferred. Correctness and honesty beat decoration.
 
 ## Hard rules (never violate)
 
@@ -32,12 +33,22 @@ Run the bundled extractor on the actual PDF:
 python "$SKILL_DIR/scripts/pdfextract.py" inspect --pdf "<pdf path>" --output /app/work --max-chars 24000
 ```
 
-Writes `/app/work/inspect_summary.json`: backend, page count, table candidates with page+bbox. If `status=tool_missing`, record it honestly in `result.json` (`status="tool_missing"`) and stop — never fabricate extracted text.
+Writes `/app/work/inspect_summary.json`: `backend`, `geometry`, page count, table candidates. Read both fields before writing anything:
+
+| `geometry` | What you have | What evidence must look like |
+|-|-|-|
+| `bbox` | per-line text + coordinates from poppler or PyMuPDF | `page` + `bbox` [+ `quote`], table cells keep coordinates |
+| `text-only` | real page text and line order, no coordinates (pypdf / stdlib reader) | `page` + verbatim `quote`; `bbox: null`; answer `column: "unknown"`; one `uncertain` entry stating bbox is unavailable |
+
+- `status=tool_missing` (no backend worked at all): record it in `result.json` (`status="tool_missing"`) and stop — never fabricate extracted text. Try OCR once only if an OCR tool exists.
+- `text-only` is **not** a failure: still deliver blocks, sections, answers and tables, and declare the geometry honestly in `result.json.extraction`.
+- Two columns: in `text-only` mode you get lines, not geometry — order them by the reading sequence you can see (section titles, caption attachment) and mark any remaining ambiguity in `uncertain`.
 
 For one table:
 ```bash
 python "$SKILL_DIR/scripts/pdfextract.py" table --pdf "<pdf path>" --output /app/work --table t0001 --max-chars 16000
 ```
+In `bbox` mode rows carry cell coordinates; in `text-only` mode rows carry whitespace-separated columns only (`geometry: "text-only (columns from whitespace runs)"`) — keep the column order, do not claim cell coordinates.
 
 ### Step 2 — Ordered text blocks
 Write `blocks` in **reading order**, not file order:
@@ -73,12 +84,21 @@ python "$SKILL_DIR/scripts/validate_result.py" --result /app/output/result.json
 - `change_records`: list **every** correction you made while working, with `field`, `from`, `to`, `reason`. Include normalizations (e.g. flattened superscripts you left as-is, a caption you re-typed) and any value you considered changing but did not. Reviewers use this to verify you did not silently overwrite deterministic values. If you made no corrections, state `"none: values copied verbatim from source"` rather than leaving a bare empty list.
 - Always include `uncertain` (empty list is fine if truly none).
 
+### Step 7 — Lightweight read-back (short, no new files)
+Before finishing, read back the result once: for **every** `answer` key, confirm at least one verbatim source quote plus `page` and `block_id` in its `evidence`; a genuinely undecidable item goes to `uncertain` with a reason, while a confirmed "not reported" stays in `answer`. This is a check of what you already wrote — do not add files or long review tables.
+
+Fill two short evidence fields in `result.json` (values must come from what you actually ran and saw; if a value was not measured, write `"not measured"` — never invent numbers):
+- `efficiency`: extraction steps actually run (script name + observed status), requests used, elapsed seconds.
+- `innovation_evidence`: a one-line honest contrast against plain text extraction (e.g. how many blocks were reordered by column/bbox, how many table headers stayed multi-level), plus the boundary/layout this does not fix. Point to the `blocks`/`tables` entries that support it.
+
 ## result.json shape (example — illustrative only, not a real case)
 
 ```json
 {
   "case_id": "<from case.json>",
   "status": "ok",
+  "extraction": {"backend": "<pdftotext-bbox|fitz|pypdf-text|stdlib-text>",
+                 "geometry": "<bbox|text-only>"},
   "answer": {
     "q1": {"value": "0.96 Å (95% CI 0.85–1.16), distance-based method",
            "evidence": {"page": 2, "bbox": [312,88,470,104], "block_id": "b7", "column": "left"}}
@@ -94,7 +114,16 @@ python "$SKILL_DIR/scripts/validate_result.py" --result /app/output/result.json
     {"item": "superscripts flattened in text layer", "reason": "10^10..10^4 rendered as 100 101 102 103"}
   ],
   "sources": ["paper.pdf (read: text layer only; extraction script not run)"],
-  "change_records": []
+  "change_records": [],
+  "efficiency": {
+    "extraction_steps_run": ["<script name + observed status, or not measured>"],
+    "requests_used": "<actual or not measured>",
+    "elapsed_seconds": "<actual or not measured>"
+  },
+  "innovation_evidence": {
+    "baseline_contrast": "<one line: N blocks reordered by bbox column, M multi-level headers kept; point to blocks[]/tables[]>",
+    "boundary": "<which layout/defect this skill does not fix>"
+  }
 }
 ```
 
@@ -102,7 +131,9 @@ python "$SKILL_DIR/scripts/validate_result.py" --result /app/output/result.json
 
 | Situation | Action |
 |-|-|
-| PDF encrypted / no text layer | `status="unreadable"` or `"tool_missing"`; name the blocker. Try OCR once only if a tool exists; else stop honestly. |
+| PDF encrypted / no text layer | `status="unreadable"`; name the blocker. Try OCR once only if a tool exists; else stop honestly. |
+| Only text-only backends worked | `extraction.geometry="text-only"`: page + verbatim quote evidence, `bbox: null`, `column: "unknown"`, and one `uncertain` entry for bbox unavailability. Never invent coordinates. |
+| Two columns without geometry | Order lines by the visible reading sequence, attach captions to their figure/table, record residual ambiguity in `uncertain`. |
 | Table caption mistaken for header | Caption is title; headers come from data rows. Use `table_caption` type. |
 | Superscripts lost | Keep literal text, add `uncertain`; verify against a rendered page if available. |
 | Two-column interleaving | Reorder by x geometry, not extraction order. |
@@ -110,6 +141,6 @@ python "$SKILL_DIR/scripts/validate_result.py" --result /app/output/result.json
 | Inference about layout | Mark `inferred: true` + `uncertain`, or omit. Never present as source fact. |
 
 ## Resources
-- `scripts/pdfextract.py` — deterministic text-block + table-candidate extraction; `pdftotext` (poppler) or PyMuPDF required; degrades to `tool_missing`.
-- `scripts/validate_result.py` — strict structural + evidence + honesty validator.
+- `scripts/pdfextract.py` — deterministic extraction; backend chain `pdftotext -bbox-layout` → `PyMuPDF` → `pypdf` → pure-stdlib reader. Geometry backends emit line bboxes and table grids; text-only backends emit page text with honest `geometry: "text-only"`. Degrades to `tool_missing` only when every backend fails.
+- `scripts/validate_result.py` — structural + evidence + honesty validator; accepts bbox-less evidence only in a declared `text-only` run (then it requires a verbatim quote and flags a missing bbox note).
 - `references/` — interface notes and local evaluation cases.
