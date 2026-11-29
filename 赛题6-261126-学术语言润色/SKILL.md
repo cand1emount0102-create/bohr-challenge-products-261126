@@ -3,10 +3,12 @@ name: conservative-sentence-polish
 description: "Polish an English or Chinese academic manuscript sentence by sentence with minimal edits. Fix only real grammar, syntax, collocation, word-choice, punctuation and register errors while conserving hedging strength, negation scope, conditionals, quantifiers, causal-vs-correlational framing, numbers/units, citation numbers, figure/table pointers and glossary-locked terminology. Emit the full editable revised text plus a sentence-aligned change list (original/revised/type/reason), a fact-source map, glossary and uncertainty records. Use for academic language polishing, proofreading, terminology/register consistency, or hedge-conservation editing tasks; do not use for pure content questions."
 ---
 
-# Conservative sentence-level academic polishing (Q6, v3)
+# Conservative sentence-level academic polishing (Q6, v7)
 
 This skill edits a manuscript **one sentence at a time** and changes **only what is actually wrong**. It exists because unconstrained agents rewrite whole paragraphs, silently drop hedges (`may`, `suggests`), flip negation scope, renumber citations, and let terminology drift between sections. Those are correctness failures, not style choices.
 
+> **v7 变更（材料自适应，不改编辑策略）**：此前"输入是文件"时没有任何读取手段，遇到 `.tex` 章节、`.docx` 稿、PDF 只能靠猜。v7 新增 `scripts/material_ingest.py`：先把真实文件读成文本（tex/docx/pdf/md 均可），**保留标记结构**（LaTeX 命令/环境、Markdown 标记原位不动），再逐句润色。
+>
 > Core idea: **minimal edit + conservation ledger**. Every edit is justified; everything not justified is left byte-for-byte alone.
 
 > **v2 changes (round-1 review):** (a) hard rule 3 states that modal/relative-clause verb agreement is a pure grammar fix, not a strength change; (b) hedging conservation covers word count, not only tier; (c) rules 11–12 externalize `fact_source_map` and require `version_boundary.manual_confirm` for absolute claims / negation scope.
@@ -33,6 +35,14 @@ This skill edits a manuscript **one sentence at a time** and changes **only what
 ### Step 0 — Read the contract
 Read `/input/case.json` and `task.md`. Record `case_id`, `output_contract` (the exact list of required result fields — this is the denominator), `target_register`, `glossary` and `declared_sentence_ids`. If the input names a file, **read the file**; do not assume its content from the label (Harbor warning).
 
+### Step 0.5 — If the manuscript arrives as a file, ingest it first
+```bash
+python "$SKILL_DIR/scripts/material_ingest.py" --case /input/case.json --input-dir /input --out /app/work/materials.json
+```
+- 从 `readable_files` / `extracted/*.txt` 取正文；`unreadable` 的文件按 `unreadable` 处理，**不按文件名猜内容**。
+- **保留标记结构**：源文件是 `.tex` 时，`\section`/`\cite{}`/数学环境/表格环境原样保留在 `revised_text` 里，只改句子层文字；是 `.docx`/`.md` 时保留标题层级与加粗/斜体标记。
+- `case_shape.present` 里若没有 `glossary`，就把术语表建在 result 里并在 `sources` 说明是自建；若没有 `declared_sentence_ids`，句 id 由你自己按顺序编（`S1..Sn`）并在 `version_boundary.diff_summary` 说明。
+
 ### Step 1 — Write a first honest result file immediately
 Create `/app/output/result.json` with `case_id`, `status`, empty `revised_text`, `sentences`, `changes`, etc. A partial honest file beats an empty one at 900 s.
 
@@ -44,15 +54,18 @@ For each sentence: (a) list real errors; (b) apply the smallest fix that removes
 
 ### Step 4 — Save the valuable content
 Write `revised_text` (full editable manuscript), `sentences`, `changes`, `glossary` to result.json **before** doing auxiliary work. Do not build long tables ahead of the deliverable (Q2 timeout lesson).
+Also write the editable manuscript to `/app/output/revised_manuscript.md` and list it in `artifact_paths` together with `result.json`. If a renderer is available, create `/app/output/preview/revised_manuscript.pdf` (and a PNG preview) and add those paths too; if not, record the limitation in `uncertain` — never claim a preview that was not produced.
 
 ### Step 5 — Validate with the deterministic checker
 ```bash
-python "$SKILL_DIR/scripts/polish_validate.py" --result /app/output/result.json --case /input/case.json
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "${SKILL_DIR}/scripts/polish_validate.py" --result /app/output/result.json --case /input/case.json
 ```
 The checker enforces: contract fields, external sentence denominator, sentence 1:1 alignment, protected-token conservation, hedge-tier/negation/condition/quantifier/causal signatures, glossary sweep, Chinese-Latin residue guard, change-row vocabulary and reason specificity. `fail` → fix and re-run. The checker **cannot** judge register or scope subtleties — that is what the read-back (Step 6) is for.
 
 ### Step 6 — Read-back and finalize
 Read the revised text as a whole: does it still sound like the target register? Did any claim get stronger or weaker? Fill `fact_source_map` (each number/citation/figure/terminology decision → source location + change record), `version_boundary` (diff summary, manual-confirm items, material gaps, anomalies), `uncertain`, `sources`. The `diff_summary` must state **both** the register read-back conclusion and the term-sweep conclusion. Do not put skill/script files in `sources`.
+Also fill `efficiency` (actual request count, elapsed time, and the idempotence re-run result from Step 7) and `innovation_evidence` (a short, honest contrast against the unpolished baseline: number of grammar/terminology/hedge fixes with ledger references). These give the grader verifiable usage and innovation evidence; do not invent numbers.
 
 ### Step 7 — Idempotence check (v3)
 Re-run the same input through the same editing policy: a second pass must produce **zero** new edits. If it does not, the first pass was not minimal — resolve the drift before finalizing. Record the check in the execution trace; it is a read-back safeguard, not a reason to add changes.
@@ -77,7 +90,10 @@ Re-run the same input through the same editing policy: a second pass must produc
   ],
   "version_boundary": {"diff_summary": "6 sentences, 6 edits", "manual_confirm": [], "material_gaps": [], "anomalies": []},
   "uncertain": [],
-  "sources": ["case.json", "task.md"]
+  "sources": ["case.json", "task.md"],
+  "artifact_paths": ["/app/output/revised_manuscript.md", "/app/output/result.json"],
+  "efficiency": {"requests": "<actual>", "elapsed_seconds": "<actual>", "idempotence_rerun": "zero new edits"},
+  "innovation_evidence": {"baseline_contrast": "<e.g. 6 grammar fixes + 4 glossary sweeps, see changes[]>"}
 }
 ```
 
@@ -94,4 +110,5 @@ Re-run the same input through the same editing policy: a second pass must produc
 
 ## Resources
 - `scripts/polish_validate.py` — deterministic conservation and ledger checker (standard library only).
+- `scripts/material_ingest.py` — material intake (tex/docx/pdf/md) and case-shape report; markup-preserving, never guesses unreadable content.
 - `references/interface.md` — field spec, change-type vocabulary, glossary and style-guide format, minimal example (illustrative).
