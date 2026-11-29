@@ -1,8 +1,8 @@
-# Bohr Challenge Products (2026-11-26)
+# Bohr Challenge Products (updated 2026-11-29)
 
-Public repository for Bohr Challenge Q1–Q6 skill products. Owner: `cand1emount0102-create`. No login is required to view files.
+Public repository for Bohr Challenge Q1–Q10 skill products. Owner: `cand1emount0102-create`. No login is required to view files.
 
-Each subdirectory is named `赛题N-261126-注释` and contains a byte-for-byte copy of the corresponding local `261125_QN/submission` files (21 files verified).
+Each subdirectory is named `赛题N-261126-注释` and contains a byte-for-byte copy of the corresponding local `261125_QN/submission` files (45 files, verified 2026-11-29).
 
 | 赛题 | Challenge ID | 仓库文件夹 | 作品入口 |
 |-|-|-|-|
@@ -12,7 +12,11 @@ Each subdirectory is named `赛题N-261126-注释` and contains a byte-for-byte 
 | Q4 文献总结笔记 | product-arena-06-6d8cf72b | [赛题4-261126-文献总结与结构化笔记](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%984-261126-%E6%96%87%E7%8C%AE%E6%80%BB%E7%BB%93%E4%B8%8E%E7%BB%93%E6%9E%84%E5%8C%96%E7%AC%94%E8%AE%B0) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%984-261126-%E6%96%87%E7%8C%AE%E6%80%BB%E7%BB%93%E4%B8%8E%E7%BB%93%E6%9E%84%E5%8C%96%E7%AC%94%E8%AE%B0/SKILL.md) |
 | Q5 Nanopublication | product-arena-09-0e8befd4 | [赛题5-261126-Nanopublication](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%985-261126-Nanopublication) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%985-261126-Nanopublication/SKILL.md) |
 | Q6 学术语言润色 | product-arena-02-7051d92d | [赛题6-261126-学术语言润色](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%986-261126-%E5%AD%A6%E6%9C%AF%E8%AF%AD%E8%A8%80%E6%B6%A6%E8%89%B2) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%986-261126-%E5%AD%A6%E6%9C%AF%E8%AF%AD%E8%A8%80%E6%B6%A6%E8%89%B2/SKILL.md) |
+| Q7 参考文献与引用管理 | product-arena-03-429cc14d | [赛题7-261126-参考文献与引用管理](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%987-261126-%E5%8F%82%E8%80%83%E6%96%87%E7%8C%AE%E4%B8%8E%E5%BC%95%E7%94%A8%E7%AE%A1%E7%90%86) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%987-261126-%E5%8F%82%E8%80%83%E6%96%87%E7%8C%AE%E4%B8%8E%E5%BC%95%E7%94%A8%E7%AE%A1%E7%90%86/SKILL.md) |
+| Q8 引言与相关工作写作 | product-arena-04-4b82ad21 | [赛题8-261126-引言与相关工作写作](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%988-261126-%E5%BC%95%E8%A8%80%E4%B8%8E%E7%9B%B8%E5%85%B3%E5%B7%A5%E4%BD%9C%E5%86%99%E4%BD%9C) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%988-261126-%E5%BC%95%E8%A8%80%E4%B8%8E%E7%9B%B8%E5%85%B3%E5%B7%A5%E4%BD%9C%E5%86%99%E4%BD%9C/SKILL.md) |
+| Q9 方法与实验章节写作 | product-arena-05-64faa4a2 | [赛题9-261126-方法与实验章节写作](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%989-261126-%E6%96%B9%E6%B3%95%E4%B8%8E%E5%AE%9E%E9%AA%8C%E7%AB%A0%E8%8A%82%E5%86%99%E4%BD%9C) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%989-261126-%E6%96%B9%E6%B3%95%E4%B8%8E%E5%AE%9E%E9%AA%8C%E7%AB%A0%E8%8A%82%E5%86%99%E4%BD%9C/SKILL.md) |
+| Q10 LaTeX 写作与编译 | product-arena-07-865de7e4 | [赛题10-261126-LaTeX写作与编译](https://github.com/cand1emount0102-create/bohr-challenge-products-261126/tree/main/%E8%B5%9B%E9%A2%9810-261126-LaTeX%E5%86%99%E4%BD%9C%E4%B8%8E%E7%BC%96%E8%AF%91) | [SKILL.md](https://raw.githubusercontent.com/cand1emount0102-create/bohr-challenge-products-261126/main/%E8%B5%9B%E9%A2%9810-261126-LaTeX%E5%86%99%E4%BD%9C%E4%B8%8E%E7%BC%96%E8%AF%91/SKILL.md) |
 
 ## GITHUB_URL.txt 模板
 
-For Q1–Q5（题面含 GitHub 附加 5 分），在对应 `261125_QN/submission/` 根目录放置 `GITHUB_URL.txt`：第一行填本题文件夹链接，第二行填 `SKILL.md`。Q6 题面无 GitHub 附加分，不强制。
+For Q1–Q5 and Q7–Q10（题面含 GitHub 附加 5 分），在对应 `261125_QN/submission/` 根目录放置 `GITHUB_URL.txt`：第一行填本题文件夹链接，第二行填 `SKILL.md`。Q6 题面无 GitHub 附加分，不强制。完整链接见工作区文件 `GitHub仓库对接说明.md`。
