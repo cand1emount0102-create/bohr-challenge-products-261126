@@ -3,7 +3,7 @@ name: evidence-knowledge-graph
 description: "Build an evidence-bound literature knowledge graph from a multi-paper corpus: extract real entities, align aliases only with an explicit identity key, create edges only when experimental conditions/contexts match (never by co-occurrence or assumption), bind every node/edge to independent source_id + JATS paragraph_id + verbatim quote, and answer at least 3 real queries. Use for literature knowledge-graph construction, entity-relation extraction, cross-paper alignment, evidence binding, or graph query tasks."
 ---
 
-# Evidence-bound literature knowledge graph (Q3, v2)
+# Evidence-bound literature knowledge graph (Q3, v5)
 
 Turn a multi-paper corpus into a graph whose **every node and edge is traceable to a specific paper paragraph**, whose merges have explicit identity keys, and whose edges are created **only** when the source supports the relation under matched conditions. This skill is built from a real failure where an agent connected EDS results to a "24 °C synthesised sample" just to make the graph more connected — a condition the paper never stated.
 
@@ -65,6 +65,13 @@ python "$SKILL_DIR/scripts/graph_validate.py" --result /app/output/result.json -
 - Carry forward any provenance statement from earlier analysis (e.g. "root DOI/authors belong to primary") into `uncertain` or `sources` — do not drop it when revising.
 - Include `uncertain`, `change_records`.
 
+### Step 7 — Lightweight read-back (short, no new files)
+Before finishing, check what you already wrote: at least 3 real queries with a `result` computed by actual traversal; every substantive node/edge carrying `source_id` + JATS `paragraph_id` + a verbatim `quote`; alias merges backed by an explicit identity key; and relations without evidence left in `uncertain` rather than guessed. Do not add files or long review tables.
+
+Fill two short evidence fields in `result.json` (values must come from what you actually executed and saw; if not measured, write `"not measured"` — never invent numbers):
+- `efficiency`: number of queries actually executed, requests used, elapsed seconds.
+- `innovation_evidence`: a one-line honest contrast against unaligned extraction (e.g. how many alias candidates were evaluated and how many were rejected for condition/identity mismatch; point to `edges`/`uncertain`), plus the boundary — cross-paper conditions, samples and numeric results are never merged.
+
 ## result.json shape (example — illustrative only, not a real case)
 
 ```json
@@ -82,7 +89,16 @@ python "$SKILL_DIR/scripts/graph_validate.py" --result /app/output/result.json -
   "queries": [{"query": "which methods use EDS?", "result": ["n1"], "evidence": ["..."]}],
   "uncertain": [{"item": "EDS result vs 24C sample", "reason": "same batch not stated; left unresolved"}],
   "sources": ["corpus-manifest.json", "primary-material.json", "secondary-material.json"],
-  "change_records": []
+  "change_records": [],
+  "efficiency": {
+    "queries_executed": "<actual count or not measured>",
+    "requests_used": "<actual or not measured>",
+    "elapsed_seconds": "<actual or not measured>"
+  },
+  "innovation_evidence": {
+    "baseline_contrast": "<one line: N alias candidates evaluated, M rejected for condition/identity mismatch; point to edges[]/uncertain[]>",
+    "boundary": "cross-paper conditions, samples and numeric results are never merged"
+  }
 }
 ```
 
