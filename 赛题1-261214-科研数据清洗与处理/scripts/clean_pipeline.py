@@ -29,10 +29,11 @@ from collections import Counter
 from decimal import Decimal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cleanlib import (classify_cell, fmt_number, read_table, robust_stats,  # noqa: E402
-                      sha256, strip_text, unit_convert, write_csv, write_json, write_text)
+from cleanlib import (classify_cell, fmt_number, looks_like_datetime,  # noqa: E402
+                      normalize_datetime, read_table, robust_stats, sha256, strip_text,
+                      unit_convert, unit_key, write_csv, write_json, write_text)
 from profile_table import (collect_bounds, collect_tokens, collect_units,  # noqa: E402
-                          load_json_maybe, load_yaml_maybe)
+                          field_roles, load_struct_maybe, primary_key_of)
 
 RULES_DOC = """# 清洗规则（外置，可只凭本文件复跑）
 # 字段：rule_id / fields / condition / action / params / rationale / clause
@@ -45,9 +46,11 @@ def _rule(rid, fields, condition, action, params, rationale, clause, source):
             "params": params, "rationale": rationale, "clause": clause, "source": source}
 
 
-def resolve_field_meta(header, units, bounds, tokens, rows, sample=200):
+def resolve_field_meta(header, units, bounds, tokens, rows, sample=200, roles=None):
     """把字典/指标规则里的字段名对齐到实际表头（大小写/下划线/空格不敏感），
-    并判定字段是否为数值字段（抽样解析率 ≥ 0.5）。字段对不上要留痕，不猜。"""
+    并判定字段是否为数值字段（抽样解析率 ≥ 0.5）、是否为日期时间列。
+    字段对不上要留痕，不猜。"""
+    roles = roles or {}
     def norm(s):
         return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", strip_text(s).casefold())
 
@@ -69,24 +72,31 @@ def resolve_field_meta(header, units, bounds, tokens, rows, sample=200):
         b, b_src = lookup({k: v for k, v in bounds.items()}, name)
         vals = 0
         nonblank = 0
+        date_vals = 0
         for r in rows[:sample]:
             raw = r[j] if j < len(r) else ""
-            if strip_text(raw) == "":
+            s_raw = strip_text(raw)
+            if s_raw == "":
                 continue
             nonblank += 1
+            if looks_like_datetime(s_raw):
+                date_vals += 1
             st, dec, _ = classify_cell(raw, tokens)
             if dec is not None:
                 vals += 1
         meta[name] = {"unit": unit, "bounds": b,
                       "unit_source": u_src, "bounds_source": b_src,
+                      "role": roles.get(name),
                       "numeric": nonblank > 0 and vals / nonblank >= 0.5,
-                      "parse_rate": round(vals / nonblank, 4) if nonblank else 0.0}
+                      "parse_rate": round(vals / nonblank, 4) if nonblank else 0.0,
+                      "datetime_like": nonblank > 0 and date_vals / nonblank >= 0.8}
     return meta
 
 
 def derive_rules(header, field_meta, workorder_text="", dup_policy="drop_exact"):
     """把"字典 + 指标规则 + 工单"翻译成一条条可执行、可复跑的规则。"""
     numeric_fields = [h for h in header if field_meta.get(h, {}).get("numeric")]
+    datetime_fields = [h for h in header if field_meta.get(h, {}).get("datetime_like")]
     rules = [
         _rule("R01", ["*"], "整行逐字段完全相同（仅归一首尾/连续空白后比较）",
               ("drop_row" if dup_policy == "drop_exact" else "flag_only"),
@@ -122,9 +132,10 @@ def derive_rules(header, field_meta, workorder_text="", dup_policy="drop_exact")
               "flag_only", {"reason": "out_of_physical_bounds", "delete": False, "cap": False},
               "越界可能是真实高值也可能是加样失误，只标记不删除不改值（工单 W4）",
               "W4", "dictionary/physical_bounds"),
-        _rule("R09", numeric_fields, "稳健 z 分数绝对值 > 3.5（中位数/MAD 尺度）",
-              "flag_only", {"reason": "robust_outlier", "threshold": 3.5, "delete": False},
-              "分布诊断只用于标记异常，处置需人工/工单确认（工单 W4）",
+        _rule("R09", numeric_fields, "超出 Tukey 远端点（Q1-3×IQR / Q3+3×IQR）；分布未知或右偏时比均值±3σ 稳",
+              "flag_only", {"reason": "far_out_of_distribution", "method": "tukey_far_out",
+                            "iqr_multiplier": 3.0, "delete": False, "cap": False},
+              "分布诊断只用于标记异常，处置需人工/工单确认；只标记不删除不盖帽（工单 W4）",
               "W4", "default"),
         _rule("R10", numeric_fields, "取值为数值 0 且该字段允许 0（物理下限 ≤ 0）",
               "mark_state", {"state": "true_zero", "write": "unchanged"},
@@ -134,6 +145,16 @@ def derive_rules(header, field_meta, workorder_text="", dup_policy="drop_exact")
               "mark_state", {"state": "blank", "write": "unchanged", "impute": False},
               "'录入缺失'与'未检测''真值 0'是三件事，只登记状态不填值（工单 W1）",
               "W1", "dictionary/qc_rules"),
+        _rule("R12", datetime_fields, "日期/时间写法不唯一（YYYY/M/D、YYYY.MM.DD、YYYY年M月D日、带时区）",
+              "normalize_datetime",
+              {"iso_8601": True, "keep_timezone": True, "assume_timezone": False,
+               "ambiguous_refused": True},
+              "统一为 ISO 8601 并保留原有时间与时区；日在前/月在前有歧义时拒绝归一，不猜测（工单 W3）",
+              "W3", "default"),
+        _rule("R13", ["*"], "归一化后近似重复（大小写/空白/单位写法/数值写法不同但语义相同）或主键冲突",
+              "flag_only", {"delete": False, "requires_workorder": True},
+              "近似重复可能是不同批次，主键冲突可能是重复测量；没有工单授权只能标记保留（工单 W2）",
+              "W2", "dictionary/duplicate_primary_key"),
     ]
     if workorder_text:
         for r in rules:
@@ -158,14 +179,15 @@ def _rules_to_yaml(rules: list[dict]) -> str:
 
 def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
         workorder_path=None, rules_in=None, csv_name="clean_table.csv",
-        dup_policy="drop_exact"):
-    dictionary = load_json_maybe(dictionary_path)
-    metric_rules = load_yaml_maybe(metric_rules_path)
+        dup_policy="drop_exact", outlier_iqr_multiplier=3.0):
+    dictionary = load_struct_maybe(dictionary_path)
+    metric_rules = load_struct_maybe(metric_rules_path)
     workorder_text = ""
     if workorder_path and os.path.isfile(workorder_path):
         workorder_text = open(workorder_path, encoding="utf-8", errors="replace").read()
 
     ds = read_table(table_path)
+    line_numbers = ds.get("line_numbers") or list(range(2, len(ds["rows"]) + 2))
     header, header_renames = [], []
     _seen = {}
     for h in ds["header"]:
@@ -180,11 +202,19 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
             header.append(name)
     rows = ds["rows"]
     src_name = os.path.basename(table_path)
-    tokens = collect_tokens(metric_rules)
+    table_meta = {k: ds["meta"].get(k) for k in
+                  ("encoding", "delimiter", "header_line", "preamble", "blank_rows_skipped",
+                   "sheet_chosen", "sheets", "engine") if k in ds["meta"]}
+    tokens = collect_tokens(metric_rules, dictionary)
     bounds = collect_bounds(dictionary, metric_rules)
     units = collect_units(dictionary, metric_rules)
-    field_meta = resolve_field_meta(header, units, bounds, tokens, rows)
+    roles = field_roles(dictionary)
+    pk_declared = primary_key_of(dictionary)
+    field_meta = resolve_field_meta(header, units, bounds, tokens, rows, roles=roles)
     rules = derive_rules(header, field_meta, workorder_text, dup_policy)
+
+    def src_line(i: int) -> int:
+        return line_numbers[i] if i < len(line_numbers) else i + 2
 
     # ---------------- R01 去重（在原始值上判定，避免清洗后"造出"重复） ----------------
     def row_key(r):
@@ -196,8 +226,8 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
         k = row_key(r)
         if k in seen:
             rec = {"row_id": i + 1, "kept_row_id": seen[k] + 1,
-                   "locator": f"{src_name}#L{i + 2}",
-                   "kept_locator": f"{src_name}#L{seen[k] + 2}",
+                   "locator": f"{src_name}#L{src_line(i)}",
+                   "kept_locator": f"{src_name}#L{src_line(seen[k])}",
                    "reason": "duplicate_exact_row", "rule_id": "R01"}
             if dup_policy == "drop_exact":
                 dropped.append(rec)
@@ -217,8 +247,8 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
 
     # ---------------- 逐单元格清洗 ----------------
     # 异常判据要与分布匹配：科研表格常见右偏、零膨胀（如矿渣掺量 45% 为 0），
-    # 均值±3σ 或单纯稳健 z 会把整条长尾判成异常。这里用非参数 Tukey 远端点
-    # （Q1-3IQR / Q3+3IQR）标"远外点"，配合字典物理上下限做硬越界标记，
+    # 均值±3σ 会把整条长尾判成异常。这里用非参数 Tukey 远端点
+    # （Q1-k·IQR / Q3+k·IQR）标"远外点"，配合字典物理上下限做硬越界标记，
     # 两者都只标记不改值（工单 W4）。
     numeric_stats = {}
     for j, name in enumerate(header):
@@ -235,7 +265,7 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                 q1, q3 = q[0], q[2]
                 iqr = q3 - q1
                 if iqr > 0:
-                    fences = [q1 - 3 * iqr, q3 + 3 * iqr]
+                    fences = [q1 - outlier_iqr_multiplier * iqr, q3 + outlier_iqr_multiplier * iqr]
                     stt.update({"q1": q1, "q3": q3, "iqr": iqr, "fences": fences})
             except statistics.StatisticsError:
                 fences = None
@@ -243,21 +273,26 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
         stt["n"] = len(vals)
         stt["n_zero"] = zeros
         stt["zero_share"] = round(zeros / len(vals), 4) if vals else 0.0
-        stt["scale_kind"] = "tukey_far_out(IQR×3)" if fences else "bounds_only"
+        stt["scale_kind"] = f"tukey_far_out(IQR×{outlier_iqr_multiplier:g})" if fences else "bounds_only"
         numeric_stats[name] = stt
 
     changes, states, outliers = [], [], []
+    date_records = {"examined": 0, "converted": [], "refused": []}
     zero_counts: dict[str, int] = {}
     clean_rows = []
     unit_records = {"conversions": [], "roundtrip": {"checked": 0, "passed": 0, "max_abs_error": 0.0},
                     "refused": [], "unchanged_units": sorted({u for u in units.values() if u})}
+
+    def _log_change(i, name, old, new, rid, action, loc, note):
+        changes.append({"row_id": i + 1, "field": name, "old": old, "new": new,
+                        "rule_id": rid, "action": action, "locator": loc, "note": note})
 
     for i in kept_idx:
         src = rows[i]
         new_row = []
         for j, name in enumerate(header):
             raw = src[j] if j < len(src) else ""
-            loc = f"{src_name}#L{i + 2}#{name}"
+            loc = f"{src_name}#L{src_line(i)}#{name}"
             st, dec, info = classify_cell(raw, tokens)
             fmeta = field_meta.get(name) or {}
             target_unit = fmeta.get("unit")
@@ -268,29 +303,72 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                 new = ""
                 rid = {"sentinel": "R03", "blank": "R11", "nd": "R04", "lod": "R05"}[st]
                 if strip_text(raw) != "":
-                    changes.append({"row_id": i + 1, "field": name, "old": raw, "new": "",
-                                    "rule_id": rid, "action": "set_missing",
-                                    "locator": loc, "note": f"状态={state}；未插补"})
+                    _log_change(i, name, raw, "", rid, "set_missing", loc, f"状态={state}；未插补")
                 states.append({"row_id": i + 1, "field": name, "state": state,
                                "raw_value": raw, "kept_value": "", "rule_id": rid})
             elif st == "text":
-                new = strip_text(raw)
-                if new != raw:
-                    changes.append({"row_id": i + 1, "field": name, "old": raw, "new": new,
-                                    "rule_id": "R02", "action": "normalize_text",
-                                    "locator": loc, "note": "非数值文本归一（未猜测语义）"})
-                # 只有"数值字段里出现非数值文本"才是问题，才进四态记录；
-                # 分类字段（编号/类别）的文本是正常取值，不登记为状态。
-                if fmeta.get("numeric"):
-                    states.append({"row_id": i + 1, "field": name, "state": "text",
-                                   "raw_value": raw, "kept_value": new, "rule_id": "R02"})
+                if fmeta.get("datetime_like"):
+                    date_records["examined"] += 1
+                    iso, why = normalize_datetime(raw)
+                    if iso:
+                        new = iso
+                        if new != raw:
+                            _log_change(i, name, raw, new, "R12", "normalize_datetime", loc,
+                                        "ISO 8601（保留原时间与时区；未假设时区）")
+                            date_records["converted"].append(
+                                {"row_id": i + 1, "field": name, "old": raw, "new": iso,
+                                 "has_time": "T" in iso, "has_tz": bool(re.search(r"[+-]\\d{2}:\\d{2}$", iso)),
+                                 "locator": loc})
+                    else:
+                        # 有歧义（日/月顺序）或非法日期：保留原文，只做空白归一，并登记拒因
+                        new = strip_text(raw)
+                        if new != raw:
+                            _log_change(i, name, raw, new, "R02", "normalize_text", loc,
+                                        "日期格式有歧义/无法解析：仅空白归一，未猜测")
+                        date_records["refused"].append(
+                            {"row_id": i + 1, "field": name, "value": raw, "reason": why,
+                             "locator": loc})
+                else:
+                    new = strip_text(raw)
+                    if new != raw:
+                        _log_change(i, name, raw, new, "R02", "normalize_text", loc,
+                                    "非数值文本归一（未猜测语义）")
+                    # 只有"数值字段里出现非数值文本"才是问题，才进四态记录；
+                    # 分类字段（编号/类别）的文本是正常取值，不登记为状态。
+                    if fmeta.get("numeric"):
+                        states.append({"row_id": i + 1, "field": name, "state": "text",
+                                       "raw_value": raw, "kept_value": new, "rule_id": "R02"})
             else:  # number / true_zero
                 decimals = info.get("decimals")
                 value = dec
                 rid, action, note = "R06", "canonicalize_number", ""
-                if src_unit and target_unit and strip_text(src_unit) != strip_text(target_unit):
-                    conv, rec = unit_convert(dec, src_unit, target_unit, decimals)
-                    if conv is not None:
+                skip_numeric_checks = False
+                if src_unit:
+                    if not target_unit:
+                        # 字典未声明目标单位：不猜，保留原值（含单位后缀）并登记拒绝
+                        unit_records["refused"].append(
+                            {"row_id": i + 1, "field": name, "src_unit": src_unit,
+                             "dst_unit": None, "reason": "target_unit_unknown",
+                             "value": raw, "locator": loc})
+                        new = raw.strip()
+                        if new != raw:
+                            _log_change(i, name, raw, new, "R02", "normalize_text", loc,
+                                        "目标单位未声明：仅去空白，原值与单位保留")
+                        new_row.append(new)
+                        continue
+                    if unit_key(src_unit) != unit_key(target_unit):
+                        conv, rec = unit_convert(dec, src_unit, target_unit, decimals)
+                        if conv is None:
+                            unit_records["refused"].append(
+                                {"row_id": i + 1, "field": name, "src_unit": src_unit,
+                                 "dst_unit": target_unit, "reason": rec.get("reason") or rec.get("status"),
+                                 "value": raw, "locator": loc})
+                            new = raw.strip()
+                            if new != raw:
+                                _log_change(i, name, raw, new, "R02", "normalize_text", loc,
+                                            "单位无法换算：保留原值与单位后缀")
+                            new_row.append(new)
+                            continue
                         back = conv * Decimal(rec["inverse"])
                         err = abs(back - dec)
                         unit_records["roundtrip"]["checked"] += 1
@@ -306,38 +384,142 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                         value, rid, action = conv, "R07", "convert_unit"
                         note = f"{rec['src']}→{rec['dst']}（系数 {rec['factor']}，可逆）"
                     else:
-                        unit_records["refused"].append(
-                            {"row_id": i + 1, "field": name, "src_unit": src_unit,
-                             "dst_unit": target_unit, "reason": rec.get("reason")})
-                        note = "单位未登记换算，保留原值"
+                        note = f"去除单位后缀 {src_unit}（与字典声明一致）"
                 new = fmt_number(value, decimals)
                 if new != raw:
-                    if src_unit and target_unit and strip_text(src_unit) == strip_text(target_unit):
-                        note = (note or "") + f"去除单位后缀 {src_unit}（与字典声明一致）"
-                    changes.append({"row_id": i + 1, "field": name, "old": raw, "new": new,
-                                    "rule_id": rid, "action": action,
-                                    "locator": loc, "note": note or "写法归一（保留小数位）"})
+                    _log_change(i, name, raw, new, rid, action, loc,
+                                note or "写法归一（保留小数位）")
+                if skip_numeric_checks:
+                    new_row.append(new)
+                    continue
                 if st == "true_zero":
                     # 真值 0 数量按字段计数即可（逐行落盘会把正常观测淹掉）；明细在 clean 表中可查
                     zero_counts[name] = zero_counts.get(name, 0) + 1
-                # R08 / R09 只标记
+                # R08 / R09 只标记（ID/分类角色不参与数值异常诊断）
                 num = float(value) if value is not None else None
-                b = fmeta.get("bounds")
-                if num is not None and b and (num < b[0] or num > b[1]):
-                    outliers.append({"row_id": i + 1, "field": name, "value": new,
-                                     "reason": "out_of_physical_bounds", "rule_id": "R08",
-                                     "bounds": b, "locator": loc})
-                stt = numeric_stats.get(name) or {}
-                if num is not None and stt.get("fences"):
-                    lo, hi = stt["fences"]
-                    if num < lo or num > hi:
+                role_low = str(fmeta.get("role") or "").casefold()
+                if num is not None and role_low not in ("id", "identifier", "key", "primary_key", "sample_id"):
+                    b = fmeta.get("bounds")
+                    if b and (num < b[0] or num > b[1]):
                         outliers.append({"row_id": i + 1, "field": name, "value": new,
-                                         "reason": "far_out_of_distribution",
-                                         "criterion": stt["scale_kind"],
-                                         "fence": [round(lo, 4), round(hi, 4)],
-                                         "rule_id": "R09", "locator": loc})
+                                         "reason": "out_of_physical_bounds", "rule_id": "R08",
+                                         "bounds": b, "locator": loc,
+                                         "recommended_action": "verify_source",
+                                         "rationale": "超出字典物理上下限，可能是录入/加样错误；保留原值待人工核实，不删除不盖帽"})
+                    stt = numeric_stats.get(name) or {}
+                    if stt.get("fences"):
+                        lo, hi = stt["fences"]
+                        if num < lo or num > hi:
+                            outliers.append({"row_id": i + 1, "field": name, "value": new,
+                                             "reason": "far_out_of_distribution",
+                                             "criterion": stt["scale_kind"],
+                                             "fence": [round(lo, 4), round(hi, 4)],
+                                             "rule_id": "R09", "locator": loc,
+                                             "recommended_action": "keep_flag",
+                                             "rationale": "分布远端点，可能是真实极端工况；按工单只标记，不删除不盖帽"})
             new_row.append(new)
         clean_rows.append(new_row)
+
+    # ---------------- R13 近似重复与主键冲突（只标记，不静默合并） ----------------
+    def canon_cell(raw, name):
+        st, dec, info = classify_cell(raw, tokens)
+        fm = field_meta.get(name) or {}
+        if st in ("blank", "sentinel", "nd", "lod"):
+            return ("MISS", {"blank": "blank", "sentinel": "ND", "nd": "ND", "lod": "<LOD"}[st])
+        if st in ("number", "true_zero"):
+            if info.get("unit") and fm.get("unit") and unit_key(info["unit"]) != unit_key(fm["unit"]):
+                conv, _rec = unit_convert(dec, info["unit"], fm["unit"], info.get("decimals"))
+                if conv is not None:
+                    return ("NUM", fmt_number(conv, None))
+                return ("NUM", fmt_number(dec, None), "unit_unconverted")
+            return ("NUM", fmt_number(dec, None))
+        s = strip_text(raw)
+        if fm.get("datetime_like"):
+            iso, _ = normalize_datetime(s)
+            if iso:
+                return ("DT", iso)
+        return ("TXT", s.casefold())
+
+    canon_rows = {}
+    for i in kept_idx:
+        canon_rows[i] = tuple(canon_cell(rows[i][j] if j < len(rows[i]) else "", name)
+                              for j, name in enumerate(header))
+    groups: dict[tuple, list[int]] = {}
+    for i in kept_idx:
+        groups.setdefault(canon_rows[i], []).append(i)
+    approx_groups = []
+    for _k, idxs in groups.items():
+        if len(idxs) < 2:
+            continue
+        differences = {}
+        for j, name in enumerate(header):
+            vals = []
+            for i in idxs:
+                v = rows[i][j] if j < len(rows[i]) else ""
+                if v not in vals:
+                    vals.append(v)
+            if len(vals) > 1:
+                differences[name] = vals[:8]
+        approx_groups.append({
+            "group_id": len(approx_groups) + 1,
+            "row_ids": [i + 1 for i in idxs],
+            "kept_row_id": idxs[0] + 1,
+            "locator": f"{src_name}#L{src_line(idxs[0])}",
+            "kept_locator": f"{src_name}#L{src_line(idxs[0])}",
+            "n_rows": len(idxs),
+            "fields_diff": sorted(differences),
+            "differences": differences,
+            "reason": "approx_duplicate_same_normalized_values",
+            "recommended_action": "flag_only",
+            "rule_id": "R13",
+        })
+    approx_groups.sort(key=lambda g: g["kept_row_id"])
+
+    pk_fields = []
+    if isinstance(pk_declared, str) and pk_declared.strip():
+        pk_fields = [pk_declared.strip()]
+    elif isinstance(pk_declared, list):
+        pk_fields = [str(x).strip() for x in pk_declared if str(x).strip()]
+    else:
+        pk_fields = [h for h in header if str(roles.get(h) or "").casefold() in
+                     ("id", "identifier", "key", "primary_key", "sample_id", "subject_id")]
+    pk_inferred = not bool(pk_declared) and bool(pk_fields)
+
+    def _resolve_col(name):
+        if name in header:
+            return name
+        low = strip_text(name).casefold()
+        for h in header:
+            if strip_text(h).casefold() == low:
+                return h
+        return None
+
+    pk_cols = [c for c in (_resolve_col(x) for x in pk_fields) if c]
+    pk_conflicts = []
+    if pk_cols and kept_idx:
+        by_pk: dict[tuple, list[int]] = {}
+        for i in kept_idx:
+            kv = tuple(strip_text(rows[i][header.index(c)]) if header.index(c) < len(rows[i]) else ""
+                       for c in pk_cols)
+            by_pk.setdefault(kv, []).append(i)
+        for kv, idxs in by_pk.items():
+            if len(idxs) < 2:
+                continue
+            diff_fields = [name for j, name in enumerate(header)
+                           if len({canon_rows[i][j] for i in idxs}) > 1]
+            if not diff_fields:
+                continue
+            pk_conflicts.append({
+                "key_fields": pk_cols,
+                "key_value": "|".join(kv),
+                "row_ids": [i + 1 for i in idxs],
+                "locators": [f"{src_name}#L{src_line(i)}" for i in idxs],
+                "differing_fields": diff_fields,
+                "reason": "primary_key_duplicate_rows_differ",
+                "recommended_action": "flag_only",
+                "rule_id": "R13",
+            })
+        pk_conflicts.sort(key=lambda g: g["row_ids"][0])
 
     # ---------------- 落盘 ----------------
     os.makedirs(work, exist_ok=True)
@@ -359,10 +541,25 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
               ["row_id", "kept_row_id", "locator", "kept_locator", "reason", "rule_id"],
               [[d["row_id"], d["kept_row_id"], d["locator"], d["kept_locator"],
                 d["reason"], d["rule_id"]] for d in duplicate_flags])
+    approx_path = write_csv(os.path.join(out, "approx_duplicates.csv"),
+                            ["group_id", "kept_row_id", "row_ids", "locator", "fields_diff",
+                             "differences", "recommended_action", "rule_id"],
+                            [[g["group_id"], g["kept_row_id"], ";".join(map(str, g["row_ids"])),
+                              g["locator"], ";".join(g["fields_diff"]),
+                              json.dumps(g["differences"], ensure_ascii=False),
+                              g["recommended_action"], g["rule_id"]] for g in approx_groups])
+    pk_path = write_csv(os.path.join(out, "primary_key_conflicts.csv"),
+                        ["key_fields", "key_value", "row_ids", "locators", "differing_fields",
+                         "recommended_action", "rule_id"],
+                        [[",".join(g["key_fields"]), g["key_value"], ";".join(map(str, g["row_ids"])),
+                          ";".join(g["locators"]), ";".join(g["differing_fields"]),
+                          g["recommended_action"], g["rule_id"]] for g in pk_conflicts])
     outlier_path = write_csv(os.path.join(out, "outlier_flags.csv"),
-                             ["row_id", "field", "value", "reason", "rule_id", "robust_z", "locator"],
+                             ["row_id", "field", "value", "reason", "rule_id", "robust_z", "locator",
+                              "recommended_action", "rationale"],
                              [[o["row_id"], o["field"], o["value"], o["reason"], o["rule_id"],
-                               o.get("robust_z", ""), o["locator"]] for o in outliers])
+                               o.get("robust_z", ""), o["locator"],
+                               o.get("recommended_action", ""), o.get("rationale", "")] for o in outliers])
     rules_path = write_text(os.path.join(out, "rules.yaml"), _rules_to_yaml(rules))
     unit_path = write_json(os.path.join(out, "unit_mapping.json"), unit_records)
 
@@ -379,9 +576,18 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                 snap.append({"src": os.path.basename(src), "copy": None, "error": str(e)})
     write_json(os.path.join(work, "input_snapshot.json"),
                {"table": {"path": src_name, "sha256": ds["meta"]["sha256"],
-                          "bytes": ds["meta"]["bytes"], "encoding": ds["meta"].get("encoding")},
+                          "bytes": ds["meta"]["bytes"], "encoding": ds["meta"].get("encoding"),
+                          "header_line": ds["meta"].get("header_line"),
+                          "preamble": ds["meta"].get("preamble"),
+                          "blank_rows_skipped": ds["meta"].get("blank_rows_skipped"),
+                          "sheet_chosen": ds["meta"].get("sheet_chosen")},
                 "documents": snap,
                 "note": "只在 work/ 留副本；源文件未写回、未覆盖"})
+    # 解析后的词表/单位/边界落盘：下游报告与复核复用同一份，不再各自猜路径
+    parsed_inputs = {"tokens": tokens, "units": units, "bounds": bounds, "roles": roles,
+                     "primary_key": pk_declared or (pk_cols[0] if pk_cols else None),
+                     "primary_key_inferred": pk_inferred}
+    write_json(os.path.join(work, "parsed_inputs.json"), parsed_inputs)
 
     accounting = {
         "raw": len(rows), "kept": len(clean_rows), "dropped": len(dropped),
@@ -390,8 +596,16 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
         "n_trailing_duplicate_rows": n_tail_dup,
         "duplicate_policy": dup_policy,
         "n_duplicate_flagged_only": len(duplicate_flags),
+        "n_approx_duplicate_groups": len(approx_groups),
+        "n_primary_key_conflicts": len(pk_conflicts),
+        "primary_key": pk_cols if len(pk_cols) > 1 else (pk_cols[0] if pk_cols else None),
+        "primary_key_inferred": pk_inferred,
+        "n_blank_rows_skipped": len(table_meta.get("blank_rows_skipped") or []),
+        "n_preamble_lines": len(table_meta.get("preamble") or []),
+        "header_line": table_meta.get("header_line"),
         "kept_row_ids": [i + 1 for i in kept_idx],
-        "note": "raw = kept + dropped；删除仅来自完全重复行，未删任何异常值或缺失记录",
+        "note": "raw = kept + dropped；行数只统计数据行（表头前说明行与全空行单列，不计入 raw）；"
+                "删除仅来自完全重复行，未删任何异常值、近似重复或缺失记录",
     }
     write_json(os.path.join(work, "row_accounting.json"), accounting)
     # 行号映射单独落盘（体积大，不适合塞进 result.json；复核要用它把源表行号对到清洗表行）
@@ -410,9 +624,15 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
         "header_renames": header_renames,
         "missing_states": states,
         "outliers": outliers,
+        "approx_duplicates": approx_groups,
+        "primary_key_conflicts": pk_conflicts,
+        "datetime_records": date_records,
+        "table_meta": table_meta,
+        "parsed_inputs": {"tokens": tokens, "units": units, "bounds": bounds,
+                          "primary_key": parsed_inputs["primary_key"]},
         "sources": [
             {"path": src_name, "sha256": ds["meta"]["sha256"],
-             "locator": f"{src_name}#L1-L{len(rows) + 1}"},
+             "locator": f"{src_name}#L{ds['meta'].get('header_line', 1)}-L{src_line(len(rows) - 1) if rows else ds['meta'].get('header_line', 1)}"},
             {"path": os.path.basename(dictionary_path) if dictionary_path else "(no dictionary)",
              "role": "data_dictionary"},
             {"path": os.path.basename(metric_rules_path) if metric_rules_path else "(no metric rules)",
@@ -421,14 +641,19 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
         # 产物路径一律相对 output 目录（换机器/容器仍然有效，不写本机绝对路径）
         "artifacts": [os.path.relpath(x, out).replace("\\", "/") for x in
                       (clean_path, change_path, dropped_path, states_path, outlier_path,
-                       rules_path, unit_path)],
+                       rules_path, unit_path, approx_path, pk_path)],
     }
     write_json(os.path.join(work, "values.clean.json"), values)
     write_json(os.path.join(work, "rules.json"), rules)
+    write_json(os.path.join(work, "approx_duplicates.json"), approx_groups)
+    write_json(os.path.join(work, "primary_key_conflicts.json"), pk_conflicts)
     return {"values": values, "accounting": accounting, "changes": changes,
             "states": states, "outliers": outliers, "rules": rules,
             "unit_records": unit_records, "header": header, "clean_rows": clean_rows,
+            "approx_duplicates": approx_groups, "primary_key_conflicts": pk_conflicts,
+            "datetime_records": date_records, "table_meta": table_meta,
             "summary": {"n_rows": len(rows), "n_kept": len(clean_rows)}}
+
 
 
 def main():
@@ -442,15 +667,18 @@ def main():
     ap.add_argument("--duplicate-policy", default="drop_exact",
                     choices=["drop_exact", "flag_only"],
                     help="完全重复整行的处置：去重(默认)或仅标记(保留实验重复)")
+    ap.add_argument("--outlier-iqr-multiplier", type=float, default=3.0,
+                    help="Tukey 远端点围栏倍数（默认 3.0；只影响标记，不改值）")
     a = ap.parse_args()
     if not os.path.isfile(a.table):
         print(f"错误：找不到表文件 {a.table}", file=sys.stderr)
         sys.exit(2)
     r = run(a.table, a.work, a.out, a.dictionary, a.metric_rules, a.workorder,
-            dup_policy=a.duplicate_policy)
+            dup_policy=a.duplicate_policy, outlier_iqr_multiplier=a.outlier_iqr_multiplier)
     acc = r["accounting"]
     print(f"清洗完成：原始 {acc['raw']} 行 → 保留 {acc['kept']} 行（删除 {acc['dropped']} 行重复）")
-    print(f"变更记录 {len(r['changes'])} 条；缺失状态 {len(r['states'])} 条；异常标记 {len(r['outliers'])} 条")
+    print(f"变更记录 {len(r['changes'])} 条；缺失状态 {len(r['states'])} 条；异常标记 {len(r['outliers'])} 条；"
+          f"近似重复组 {len(r['approx_duplicates'])}；主键冲突 {len(r['primary_key_conflicts'])}")
     print(f"输出目录：{os.path.abspath(a.out)}")
 
 

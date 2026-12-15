@@ -12,10 +12,13 @@
 | 还有什么没解决？ | 未解决项与不确定性 | `result.json.uncertainty` |
 | 工单每一条都回应了吗？ | 工单逐项核对（5b） | `result.json.workorder_coverage` |
 | 下游能不能直接用？ | 下游交接（5c） | `result.json.downstream_handoff` |
+| 近似重复/主键冲突有哪些？ | 重复记录与主键冲突（4） | `approx_duplicates.csv` / `primary_key_conflicts.csv` |
+| 有没有图表辅助核对？ | 确定性 SVG 概览 | `figures/missing_rate_by_field.svg` |
+| 仅观测值的描述统计？ | 描述统计 | `descriptive_stats.csv` / `result.json.descriptive_stats` |
 
 ## 2. "同源"的硬要求
 
-报告里的每个数字都必须能由**落盘后的清洗表**重算出来：
+报告里的每个数字都必须能由**落盘后的清洗表**重算出来；描述统计只对观测值计算（不插补、不做总体推断）：
 
 ```
 raw    = 清洗表行数 + dropped_rows 行数

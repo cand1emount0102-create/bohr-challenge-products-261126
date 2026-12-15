@@ -59,14 +59,43 @@ def probe_encoding(path: str) -> dict:
 
 
 def _guess_delim(sample: str, default: str = ",") -> str:
-    head = sample.splitlines()[0] if sample.splitlines() else ""
-    counts = {d: head.count(d) for d in DELIMS}
+    """在若干候选行上看哪个分隔符能切出稳定的多列（支持标题/说明行在前的情形）。"""
+    lines = [ln for ln in sample.splitlines() if ln.strip()][:12]
+    if not lines:
+        return default
+    counts = {d: max(ln.count(d) for ln in lines) for d in DELIMS}
     best = max(counts, key=counts.get)
     return best if counts[best] > 0 else default
 
 
+def _nonempty(row) -> int:
+    return sum(1 for c in row if strip_text(c) != "")
+
+
+def _split_preamble(recs: list[list[str]], lines: list[int]) -> tuple[int, list[dict], int]:
+    """识别表头前的标题/说明行：前面若干行只有 1 个非空单元格、后面出现多列结构。"""
+    if not recs:
+        return 0, [], 0
+    max_cols = max(_nonempty(r) for r in recs[:10])
+    h = 0
+    if _nonempty(recs[0]) <= 1 and max_cols >= 2:
+        for i, r in enumerate(recs[:10]):
+            if _nonempty(r) >= 2:
+                h = i
+                break
+    preamble = [{"line": lines[i], "text": " | ".join(strip_text(c) for c in recs[i] if strip_text(c))}
+                for i in range(h)]
+    return h, preamble, max_cols
+
+
 def read_table(path: str) -> dict:
-    """读 csv/tsv/xlsx，返回 {header, rows, meta}。rows 为原始字符串二维列表。"""
+    """读 csv/tsv/xlsx/json，返回 {header, rows, meta}。rows 为原始字符串二维列表。
+
+    额外保证：
+    * `line_numbers`：每个数据行在源文件中的物理起始行号（1-based），
+      用于 locator 回查；有标题说明行或空行也不会错位。
+    * `meta.preamble` / `meta.blank_rows_skipped` / `meta.header_line`：说明与审计用。
+    """
     ext = os.path.splitext(path)[1].lower()
     meta: dict = {"path": os.path.abspath(path), "ext": ext, "sha256": sha256(path),
                   "bytes": os.path.getsize(path)}
@@ -78,10 +107,28 @@ def read_table(path: str) -> dict:
             fh.seek(0)
             delim = "\t" if ext == ".tsv" else _guess_delim(sample)
             meta["delimiter"] = "TAB" if delim == "\t" else delim
-            rows = list(csv.reader(fh, delimiter=delim))
-        if not rows:
-            return {"header": [], "rows": [], "meta": meta}
-        return {"header": [c for c in rows[0]], "rows": [r for r in rows[1:]], "meta": meta}
+            reader = csv.reader(fh, delimiter=delim)
+            recs, lines = [], []
+            prev_line = 0
+            for rec in reader:
+                lines.append(prev_line + 1)
+                prev_line = reader.line_num
+                recs.append(rec)
+        if not recs:
+            return {"header": [], "rows": [], "meta": meta, "line_numbers": []}
+        h, preamble, _ = _split_preamble(recs, lines)
+        meta["header_line"] = lines[h]
+        meta["preamble"] = preamble
+        header = list(recs[h])
+        body, body_lines, blank_lines = [], [], []
+        for rec, ln in zip(recs[h + 1:], lines[h + 1:]):
+            if _nonempty(rec) == 0:          # 完全空行不是数据行：记录后跳过，不进入行数守恒
+                blank_lines.append(ln)
+                continue
+            body.append(rec)
+            body_lines.append(ln)
+        meta["blank_rows_skipped"] = blank_lines
+        return {"header": header, "rows": body, "meta": meta, "line_numbers": body_lines}
 
     if ext in (".xlsx", ".xls", ".xlsm"):
         try:
@@ -90,14 +137,40 @@ def read_table(path: str) -> dict:
             meta["tool_missing"] = "pandas(openpyxl)"
             raise RuntimeError("需要 pandas/openpyxl 才能读 xlsx；请降级为 csv 或安装依赖")
         try:
-            df = pd.read_excel(path, dtype=object, header=0)
+            sheets = pd.read_excel(path, dtype=object, header=None, sheet_name=None)
         except Exception as e:  # 损坏文件要报出来，不要静默
             raise RuntimeError(f"xlsx 读取失败（可能损坏或加密）: {e}")
-        header = [str(c) for c in df.columns]
-        rows = [[("" if (v is None or (isinstance(v, float) and v != v)) else str(v)) for v in rec]
+        info = []
+        best_name, best_score = None, -1
+        for name, df in sheets.items():
+            n_rows, n_cols = int(df.shape[0]), int(df.shape[1])
+            nonempty = int(df.notna().sum().sum()) if n_rows and n_cols else 0
+            info.append({"sheet": str(name), "rows": n_rows, "cols": n_cols,
+                         "nonempty_cells": nonempty})
+            score = nonempty + (n_rows * n_cols) * 0.01
+            if score > best_score:
+                best_name, best_score = name, score
+        meta["sheets"] = info
+        meta["sheet_chosen"] = str(best_name) if best_name is not None else None
+        df = sheets[best_name]
+        recs = [[("" if (v is None or (isinstance(v, float) and v != v)) else str(v)) for v in rec]
                 for rec in df.itertuples(index=False, name=None)]
+        if not recs:
+            return {"header": [], "rows": [], "meta": meta, "line_numbers": []}
+        h, preamble, _ = _split_preamble(recs, list(range(1, len(recs) + 1)))
+        meta["header_line"] = 1 + h
+        meta["preamble"] = preamble
+        header = recs[h]
+        body, body_lines, blank_lines = [], [], []
+        for k, rec in enumerate(recs[h + 1:], start=h + 2):
+            if _nonempty(rec) == 0:
+                blank_lines.append(k)
+                continue
+            body.append(rec)
+            body_lines.append(k)
+        meta["blank_rows_skipped"] = blank_lines
         meta["engine"] = "pandas.read_excel"
-        return {"header": header, "rows": rows, "meta": meta}
+        return {"header": header, "rows": body, "meta": meta, "line_numbers": body_lines}
 
     if ext == ".json":
         data = json.load(open(path, encoding="utf-8"))
@@ -109,7 +182,11 @@ def read_table(path: str) -> dict:
                         header.append(k)
             rows = [[("" if rec.get(h) is None else str(rec.get(h))) for h in header] for rec in data]
             meta["encoding"] = {"encoding": "utf-8", "replacement_chars": 0}
-            return {"header": header, "rows": rows, "meta": meta}
+            meta["header_line"] = 1
+            meta["preamble"] = []
+            meta["blank_rows_skipped"] = []
+            return {"header": header, "rows": rows, "meta": meta,
+                    "line_numbers": list(range(2, len(rows) + 2))}
         raise RuntimeError("json 输入不是记录数组，无法当表处理")
 
     raise RuntimeError(f"不支持的表扩展名: {ext}")
@@ -167,7 +244,7 @@ PLAIN_NUM = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$")
 SCI_NUM = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)[eE][-+]?\d+$")
 THOUSANDS = re.compile(r"^[-+]?\d{1,3}(?:[,， ]\d{3})+(?:\.\d+)?$")
 DEC_COMMA = re.compile(r"^[-+]?\d+,\d+$")
-NUM_UNIT = re.compile(r"^(?P<num>[-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?P<unit>[A-Za-zµμ°%][\w/·\-\^³².]{0,14})$")
+NUM_UNIT = re.compile(r"^(?P<num>[-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?P<unit>[A-Za-zµμ°%][\w/·\-\^³².]{0,14})$")
 
 
 def parse_number(raw: str):
@@ -315,15 +392,31 @@ UNIT_FACTORS = {
 UNIT_FACTORS[("kg/m3", "mg/L")] = Decimal(1000)
 
 
+def unit_key(u: str) -> str:
+    """单位比较键：统一微符号（μ/µ→u）、上标（³→3）、大小写与空格。
+
+    例：`μg/mL`、`µg/mL`、`ug/mL` 都归一到 `ug/ml`；`kg/m³` → `kg/m3`。
+    只用于查找已登记系数，不改变输出里展示的原始单位写法。
+    """
+    t = unicodedata.normalize("NFKC", strip_text(u))
+    t = t.replace("μ", "u").replace("µ", "u").replace("³", "3").replace(" ", "")
+    return t.casefold()
+
+
+_UNIT_FACTORS_NORM: dict[tuple[str, str], Decimal] = {}
+for (_s, _d), _f in UNIT_FACTORS.items():
+    _UNIT_FACTORS_NORM[(unit_key(_s), unit_key(_d))] = _f
+
+
 def unit_convert(value: Decimal, src_unit: str, dst_unit: str, decimals=None):
     """返回 (新值, 记录)。不可换算时返回 (None, {'status':'refused'})。"""
     key = (strip_text(src_unit), strip_text(dst_unit))
     if key[0] == "" or key[1] == "":
         return None, {"status": "unit_unknown", "src": key[0], "dst": key[1]}
-    if key[0] == key[1]:
+    if key[0] == key[1] or unit_key(key[0]) == unit_key(key[1]):
         return value, {"status": "same_unit", "factor": "1", "src": key[0], "dst": key[1],
                        "inverse": "1"}
-    factor = UNIT_FACTORS.get(key)
+    factor = _UNIT_FACTORS_NORM.get((unit_key(key[0]), unit_key(key[1])))
     if factor is None:
         return None, {"status": "refused", "reason": "未登记换算关系（缺系数或跨量纲）",
                       "src": key[0], "dst": key[1]}
@@ -332,3 +425,69 @@ def unit_convert(value: Decimal, src_unit: str, dst_unit: str, decimals=None):
         new = new.quantize(Decimal(1).scaleb(-decimals))
     return new, {"status": "converted", "factor": str(factor), "src": key[0], "dst": key[1],
                  "inverse": str(Decimal(1) / factor)}
+
+
+# ---------------------------------------------------------------- 日期/时间格式
+
+DATE_RE = re.compile(
+    r"^(?P<y>\d{4})[-/.](?P<m>\d{1,2})[-/.](?P<d>\d{1,2})"
+    r"(?:[ T](?P<H>\d{1,2}):(?P<M>\d{2})(?::(?P<S>\d{2})(?:\.(?P<f>\d+))?)?)?"
+    r"\s*(?P<tz>Z|[+-]\d{2}:?\d{2})?$")
+CN_DATE_RE = re.compile(
+    r"^(?P<y>\d{4})\s*年\s*(?P<m>\d{1,2})\s*月\s*(?P<d>\d{1,2})\s*日"
+    r"(?:\s*(?P<H>\d{1,2}):(?P<M>\d{2})(?::(?P<S>\d{2}))?)?$")
+AMBIG_DATE_RE = re.compile(r"^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?:[ T].*)?$")
+
+
+def normalize_datetime(raw: str):
+    """把**无歧义**的日期/时间归一成 ISO 8601；有歧义或非法返回 (None, reason)。
+
+    策略：
+    * 只接受年在前（YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD / 中文年月日）或 ISO 时间；
+    * 不猜 DD/MM/YYYY 与 MM/DD/YYYY 谁在前 → 返回 ambiguous，保留原文；
+    * 无时区就保持无时区（naive），**不假设时区**；带 Z / ±HH:MM 则保留并统一为 ±HH:MM。
+    """
+    s = strip_text(raw)
+    if not s:
+        return None, "empty"
+    m = DATE_RE.match(s) or CN_DATE_RE.match(s)
+    if not m:
+        if AMBIG_DATE_RE.match(s):
+            return None, "ambiguous_day_month_order"
+        return None, "not_datetime"
+    try:
+        y, mo, d = int(m.group("y")), int(m.group("m")), int(m.group("d"))
+        # 用标准库校验合法性（含闰年）
+        import datetime as _dt
+        _dt.date(y, mo, d)
+        has_time = m.group("H") is not None
+        out = f"{y:04d}-{mo:02d}-{d:02d}"
+        if has_time:
+            H, Mi = int(m.group("H")), int(m.group("M"))
+            S = int(m.group("S")) if m.group("S") is not None else 0
+            _dt.time(H, Mi, S)
+            out += f"T{H:02d}:{Mi:02d}:{S:02d}"
+            frac = m.groupdict().get("f")
+            if frac:
+                out += "." + frac
+            tz = m.groupdict().get("tz")
+            if tz:
+                tz = tz.upper()
+                if tz == "Z":
+                    out += "+00:00"
+                elif ":" not in tz:
+                    out += tz[:3] + ":" + tz[3:]
+                else:
+                    out += tz
+        return out, "ok"
+    except (ValueError, OverflowError):
+        return None, "invalid_calendar_date"
+
+
+def looks_like_datetime(raw: str) -> bool:
+    s = strip_text(raw)
+    if not s:
+        return False
+    if DATE_RE.match(s) or CN_DATE_RE.match(s):
+        return True
+    return bool(AMBIG_DATE_RE.match(s))

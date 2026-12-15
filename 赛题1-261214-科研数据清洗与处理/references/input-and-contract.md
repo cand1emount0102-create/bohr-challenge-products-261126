@@ -13,7 +13,7 @@
 
 | 角色 | 典型特征 |
 |-|-|
-| `table` | 扩展名 csv/tsv/xlsx/xls + 前几行有明显的分隔符结构 |
+| `table` | 扩展名 csv/tsv/xlsx/xls + 多行出现同一分隔符（小表也认） |
 | `dictionary` | 含 `units`/`physical_bounds`/`字段`/`单位`/`primary_key` 等键 |
 | `metric_rules` | 含 `qc_rules`/`fault_tokens`/`precision`/`metrics`/`检出限` |
 | `workorder` | 含"工单/任务项/W1/交付/验收" |
@@ -21,7 +21,8 @@
 | `task` | 文件名 `task.md` / `task_zh.md` |
 | `database` | 扩展名 sqlite/db |
 
-4. 同一角色多个候选 → 取置信度最高，其余列入 `ambiguous`（**不默默忽略**）；
+4. 同一角色多个候选 → 主表取置信度最高/最大者，其余列入 `ambiguous`；`run_case.py` 会把其余表
+   分别清洗到 `output/tables/<表名>/` 并在 `additional_tables` 列出（**不默默忽略、不擅自跨表合并**）；
 5. `case.json` 里若有 `files` 映射，以映射为准（相对输入目录解析）；
 6. 置信度 < 0.4 的文件进 `unknown_files`。
 
@@ -44,6 +45,15 @@
 | `/app/work` | 清单、契约、profile、中间件、输入副本 | 不要求提交，但保留可追溯 |
 | `/app/output` | 清洗表、规则、变更日志、报告、`result.json` | 运行时产物，二进制可留在此 |
 | 提交包 | 只有 `SKILL.md` + 脚本 + 说明（纯文本） | **不得含 pdf/docx/pptx/png** |
+
+## 3b. 结构化输入与表格形态的兼容
+
+- 数据字典/指标规则：JSON 与 YAML 都支持；**没有 PyYAML 时**内置缩进解析器兜底。
+- 数据字典写法：顶层 `units` / `physical_bounds`，或 `fields`/`columns` 内逐字段写
+  `unit` / `range` / `min` / `max` / `role`；`primary_key` 可顶层声明或字段级标记。
+- 表形态：CSV/TSV/XLSX（多 sheet 自动选非空单元格最多的表）/记录型 JSON/SQLite（只读导出，NULL→空）。
+- 表头前若有标题/说明行（首行仅 1 个非空单元格、之后出现多列），自动跳过并把原文记入
+  `manifest/snapshot`；全空行跳过并登记。数据行 locator 仍用**源文件物理行号**。
 
 ## 4. 常见坑
 

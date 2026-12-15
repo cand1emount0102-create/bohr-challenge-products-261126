@@ -30,6 +30,12 @@ row_id,field,state,raw_value,kept_value,rule_id
 下游要区分 ND 与真值 0 时，join `row_index_map.csv`（源行号 → 清洗表行号）即可。
 好处：数值列不混入字符串；坏处：多一个文件 —— 所以两类产物都要落在 `output/`。
 
+## 2b. 词表从哪来
+
+哨兵/空白/ND/<LOD 词表合并三个来源：指标规则 `fault_tokens`（兼容 `missing_sentinel`、`nd_tokens`、
+`lod_tokens` 等带前后缀写法）、数据字典 `qc_rules` / 字段级 `missing_codes`、内置默认词表。
+解析后的词表落在 `work/parsed_inputs.json`，质量报告与复核复用同一份，避免"清洗用一套、报告用另一套"。
+
 ## 3. 禁止的做法
 
 | 做法 | 为什么错 |

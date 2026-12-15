@@ -1,6 +1,6 @@
 # Q1 科研数据清洗与处理 · 作品说明
 
-> 提交包只含文本：`SKILL.md`、`scripts/`（12 个 Python）、`references/`（6 篇说明）、本文件、`GITHUB_URL.txt`。
+> 提交包只含文本：`SKILL.md`、`scripts/`（12 个 Python）、`references/`（6 篇说明）、`templates/`（3 个可复用配置模板）、本文件、`GITHUB_URL.txt`。
 > 运行时的表与报告由 Skill 在 `/app/output` 现场生成，不进提交包。
 
 ## 好任务
@@ -20,10 +20,11 @@
 
 ## 好作品
 
-一条命令跑完一个案例：
+一条命令跑完一个案例（脚本在 SKILL.md 同目录的 `scripts/` 下，用绝对路径避免 cwd 不同）：
 
 ```bash
-python scripts/run_case.py --input /input --work work --out output
+SKILL_DIR="<SKILL.md 所在目录，通常 /skills/weekly-skill>"
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 ```
 
 内部顺序固定为：**发现输入 → 字段盘点 → 规则驱动清洗 → 字段级报告 → 复跑一致性 → 独立复核 → 契约落位**。
@@ -36,9 +37,14 @@ python scripts/run_case.py --input /input --work work --out output
 | 按 `output_contract` 字段**语义**落位 | 契约字段名逐案例变（`changes` / `transform_log`），写死字段名会判"字段不全" |
 | 缺失四态分列，**不插补** | 均值填补会把 ND/<LOD 变成伪观测；真值 0 也不许当缺失 |
 | 四态语义放 `missing_states.csv`（sidecar） | 清洗表数值列保持可直接进统计，语义不丢 |
-| 规则**外置**为 `rules.yaml`（R01–R11，含 rationale/clause） | "每个字段的处理是否有明确规则和依据"是可判分的 |
+| 规则**外置**为 `rules.yaml`（R01–R13，含 rationale/clause） | "每个字段的处理是否有明确规则和依据"是可判分的 |
 | 变更日志带 `old → new + rule_id + locator` | 任何改动都能回到源文件行号核对 |
-| 单位换算留 `factor/inverse` 并**回滚校验**，系数未登记就拒绝 | 静默换算错 1000 倍比不换算更糟 |
+| 单位换算留 `factor/inverse` 并**回滚校验**，系数未登记或目标单位未声明就拒绝并保留原值（含后缀） | 静默换算错 1000 倍、或静默丢掉单位后缀都比不换算更糟 |
+| 日期/时间归一为 ISO 8601（保留时区、不假设）；日/月有歧义则保留原文并登记拒绝 | 避免把日期转成不可比文本，也避免把 05/01 猜成 1 月 5 日或 5 月 1 日 |
+| 近似重复与主键冲突**只标记不合并**，给出差异字段与建议动作 | 近似重复可能是不同批次；没有工单授权就合并会静默改变科学结论 |
+| 表头前说明行/全空行跳过但仍用源文件**物理行号**做 locator；多表/多 sheet/SQLite 均支持 | 真实汇总表转写件常带标题行、空行、多页签或多表；换形态不崩且改动仍可回查 |
+| 字典/规则 YAML 无 PyYAML 时用内置解析器兜底；兼容 `fields` 逐字段写法 | 运行时依赖不确定，不能因为少了 yaml 包就把规则静默读空 |
+| 描述统计（仅观测值，不插补/不做总体推断）+ 确定性 SVG 缺失率概览 + `run_manifest.json`（脚本/输入哈希） | 下游可快速核对；复现证据可审计 |
 | 异常只用"物理上下限 + IQR 远端点"**标记**，删/盖帽一律不做 | 偏态、零膨胀数据上"均值±3σ"会标出一片正常高值 |
 | 报告数字全部从**落盘表**重算，再与变更日志交叉核对 | 报告与表不一致是原型里点名的失败模式 |
 | 独立复核（`verify_cleaning.py`）+ 第二遍复跑逐字节比对 | "可复跑"不能自证，要换个视角再算一次 |
@@ -48,10 +54,12 @@ python scripts/run_case.py --input /input --work work --out output
 ### 输入输出
 
 - 输入：`/input` 下的表（CSV/TSV/XLSX/记录型 JSON/SQLite）、数据字典、指标单位与 QC 规则、清洗工单。
-- 输出（`/app/output`）：`clean_table.csv`、`rules.yaml`、`change_log.csv`、`dropped_rows.csv`、
-  `duplicate_flags.csv`、`missing_states.csv`、`outlier_flags.csv`、`unit_mapping.json`、
-  `row_index_map.csv`、`quality_report.md`、`field_issues.csv`、`verification.json`、
-  `usage.md`、`result.json`（+ `_contract_report.json` 在 `work/`）。
+- 输出（`/app/output`）：`clean_table.csv`、`rules.yaml`（R01–R13）、`change_log.csv`、`dropped_rows.csv`、
+  `duplicate_flags.csv`、`approx_duplicates.csv`、`primary_key_conflicts.csv`、`missing_states.csv`、
+  `outlier_flags.csv`、`unit_mapping.json`、`row_index_map.csv`、`quality_report.md`、`field_issues.csv`、
+  `descriptive_stats.csv`、`figures/missing_rate_by_field.svg`、`verification.json`、`run_manifest.json`、
+  `usage.md`、`result.json`（+ `_contract_report.json` 在 `work/`；多表时其余表在 `tables/<表名>/`）。
+- 可复用模板（`templates/`）：`data_dictionary.template.json`、`metric_rules.template.yaml`、`workorder.template.md`。
 
 ### 适用与不适用
 
@@ -84,22 +92,24 @@ python scripts/run_case.py --input /input --work work --out output
 
 - 行数守恒 `1034 = 1005 + 29`，删除的 29 行全部有 `kept_row_id + locator`；
 - 缺失 14 个单元格按四态登记（ND 6 / 录入缺失 8），**无一被插补**（自检 `no_imputation` 通过）；
-- 改动 12 个单元格、标记异常 32 条（只标记，未删未盖帽）；
+- 改动 12 个单元格、标记异常 32 条（只标记，未删未盖帽）；解析出 0 组近似重复、0 组主键冲突；
 - 一致性自检 6/6、独立复核 7/7、第二遍复跑逐字节一致；
-- 脚本自测 5/5（单位可逆、去重策略、gb18030、表头重复、空表）。
+- 脚本自测 10/10（单位可逆、去重策略、gb18030、表头重复、空表、近似重复与主键冲突、
+  未知单位拒绝、日期归一/歧义拒绝、说明行与空行物理行号、无 PyYAML 兜底与字典 schema 归一）。
 
 ### 已知局限（如实写）
 
 1. 平台正式案例的 `output_contract` 字段名未知，本作品靠运行时读取 + 语义落位适配；
 2. 完全重复行有 29 行，其中 25 行是源表自带、4 行是表尾追加副本；字典规则要求"完全相同的整行保留一条"，
    故一并去重，并在 `uncertainty` 与报告里写明数量与切换方式（`--duplicate-policy flag_only` 时保留全部 1034 行、重复只登记不删除）；
-3. 本案例没有跨单位单元格，单位换算分支**未被数据触发**，其正确性由 `selftest.py` 的夹具证明，不在正式案例上声明"已验证"；
+3. 本案例没有跨单位单元格、近似重复/主键冲突或日期列，这些分支**未被本地案例数据触发**，
+   其正确性由 `selftest.py` 的夹具（10 项）与多表/SQLite 冒烟验证证明，不在正式案例上声明"已验证"；
 4. 本地对照用的是复刻基线，不是平台基线；本地分只用于防退步与找缺陷，不代表平台分。
 
 ## 复现
 
 ```bash
-python scripts/selftest.py                                   # 脚本自测 5 项
+python scripts/selftest.py                                   # 脚本自测 10 项（需在 Skill 目录或改用绝对路径）
 python scripts/run_case.py --input /input --work work --out output
 python scripts/verify_cleaning.py --out output --source /input/<表文件>
 ```

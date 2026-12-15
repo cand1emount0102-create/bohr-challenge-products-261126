@@ -18,6 +18,17 @@
 
 行数守恒：`raw = kept + dropped`。守恒不成立 → 一定有行被静默丢掉。
 
+## 1b. 近似重复与主键冲突（只标记，不合并）
+
+归一化比较键（`canon_cell`）：数值按 Decimal 规范写法并换算到字典单位；缺失按状态归类；
+文本去空白/NFKC 后大小写不敏感；日期先归一成 ISO。键相同但原始行不同的行组成**近似重复组**：
+
+- 写入 `approx_duplicates.csv`：`group_id / kept_row_id / row_ids / fields_diff / differences / recommended_action=flag_only`；
+- 不删除、不合并（`recommended_action=flag_only`），并进 `uncertainty`（除工单明确授权）。
+
+主键（字典 `primary_key`，或由 `role=id` 字段推断）相同的行若其余字段有差异 → **主键冲突组**，
+写入 `primary_key_conflicts.csv`（含 `key_value / row_ids / differing_fields`），只标记待人工确认。
+
 ## 2. 异常值：标记而不是清洗
 
 异常值可能是真实高值（长尾分布、极端工况），也可能是加样失误。
@@ -26,7 +37,9 @@
 | 判据 | 何时用 | 记录 |
 |-|-|-|
 | 物理上下限（字典 `physical_bounds` / 指标规则 `bounds`） | 硬边界，越界必然有问题 | `reason=out_of_physical_bounds` + `bounds` |
-| Tukey 远端点 `Q1-3·IQR` / `Q3+3·IQR` | 分布未知、右偏、零膨胀时比"均值±3σ"稳 | `reason=far_out_of_distribution` + `fence` |
+| Tukey 远端点 `Q1-3·IQR` / `Q3+3·IQR` | 分布未知、右偏、零膨胀时比"均值±3σ"稳 | `reason=far_out_of_distribution` + `fence` + `recommended_action=keep_flag` |
+| 越界项建议动作 | 可能是录入/加样错误，保留原值待核 | `recommended_action=verify_source` |
+| ID/分类角色列 | 不做数值异常诊断（`role=id/...`） | 不产生异常标记 |
 
 为什么不用"均值 ± 3σ"：科研指标常常右偏（强度、龄期、浓度），
 均值与标准差都被长尾拉动，会同时"漏掉真异常"和"标出一片正常高值"。
