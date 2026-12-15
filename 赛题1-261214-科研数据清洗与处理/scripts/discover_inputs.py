@@ -34,9 +34,11 @@ DOC_EXT = {".md", ".json", ".yaml", ".yml", ".txt"}
 # 内容特征：命中越多越像
 FEATURES = {
     "dictionary": ["unit", "units", "physical_bounds", "bounds", "字段", "单位",
-                   "dictionary", "数据字典", "primary_key", "字段语义", "量纲"],
+                   "dictionary", "数据字典", "primary_key", "字段语义", "量纲",
+                   "fields", "columns", "role", "range", "描述", "范围", "类型"],
     "metric_rules": ["qc_rules", "qc", "fault_tokens", "sentinel", "precision",
-                     "metrics", "检出限", "哨兵", "规则", "tolerance", "round_on_convert"],
+                     "metrics", "检出限", "哨兵", "规则", "tolerance", "round_on_convert",
+                     "missing_sentinel", "nd_tokens", "lod_tokens"],
     "workorder": ["工单", "workorder", "work order", "任务项", "w1", "w2", "w3",
                   "deliverable", "交付", "验收"],
 }
@@ -68,11 +70,16 @@ def classify(path: str) -> tuple[str, float, str]:
         scores[role] = sum(1 for k in kws if k in low)
 
     if ext in TABLE_EXT:
-        # 含逗号/制表的行列结构 → 更像表；同时若字典特征强则不判表
-        head = low.splitlines()[:3]
-        tabular = sum(line.count(",") + line.count("\t") for line in head)
-        if tabular >= 4 and scores["dictionary"] < 3:
-            return "table", 0.9, f"扩展名+行列结构(分隔符 {tabular})"
+        # 多行都出现同一分隔符（逗号/制表/分号/竖线）→ 更像表；小表（1 列除外）也认
+        lines = [ln for ln in low.splitlines() if ln.strip()][:12]
+        if len(lines) >= 2:
+            best_d, best_n = None, 0
+            for d in (",", "\t", ";", "|"):
+                n = sum(1 for ln in lines if ln.count(d) >= 1)
+                if n > best_n:
+                    best_d, best_n = d, n
+            if best_n >= 2 and scores["dictionary"] < 3 and scores["metric_rules"] < 3:
+                return "table", 0.9, f"扩展名+多行行列结构(分隔符 {best_d!r} 出现 {best_n} 行)"
 
     best = max(scores, key=scores.get) if scores else "other"
     if scores.get(best, 0) >= 3:

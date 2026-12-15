@@ -104,13 +104,30 @@ def coverage(workorder_text: str, rules: list[dict], facts: dict) -> dict:
 
 
 def find_workorder(work: str) -> str:
-    """在 work/ 里找回清洗工单原文（clean_pipeline 会把输入副本放这里）。"""
+    """在 work/ 里找回清洗工单原文（clean_pipeline 会把输入副本放这里）。
+
+    优先按文件名（workorder/工单）找；若工单写在 task.md 等文档里，则回退为扫描
+    文本内容是否包含工单特征（工单 / workorder / W1...），避免直接判定"没有工单"。
+    """
     if not os.path.isdir(work):
         return ""
+    texts = []
     for n in sorted(os.listdir(work)):
+        p = os.path.join(work, n)
+        # 只扫描人写的说明文档，不扫本 Skill 自己产出的 rules.json / profile.json 等
+        if not os.path.isfile(p) or not n.casefold().endswith((".md", ".txt", ".markdown", ".rst")):
+            continue
         low = n.casefold()
+        try:
+            txt = open(p, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
         if "workorder" in low or "工单" in low or low.startswith("work_order"):
-            p = os.path.join(work, n)
-            if os.path.isfile(p):
-                return open(p, encoding="utf-8", errors="replace").read()
+            return txt
+        texts.append((n, txt))
+    for _n, txt in texts:
+        low = txt.casefold()
+        if any(k in low for k in ("工单", "workorder", "work order", "任务项", "w1", "w2")) and \
+                any(k in low for k in ("缺失", "重复", "单位", "异常", "报告", "交付")):
+            return txt
     return ""

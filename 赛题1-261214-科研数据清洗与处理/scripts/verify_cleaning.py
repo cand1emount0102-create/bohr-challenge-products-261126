@@ -94,6 +94,12 @@ def audit(out: str, source: str | None = None) -> dict:
     if source and os.path.isfile(source):
         src = read_table(source)
         srows = src["rows"]
+        src_meta = src.get("meta") or {}
+        line_numbers = src.get("line_numbers") or list(range(2, len(srows) + 2))
+        by_line = {ln: idx for idx, ln in enumerate(line_numbers)}
+        # 旧格式（无物理行号表）回退：header_line + 序号推算
+        header_line = src_meta.get("header_line", 1) or 1
+        blank_set = set(src_meta.get("blank_rows_skipped") or [])
         bad = 0
         checked = 0
         for c in changes:
@@ -101,15 +107,19 @@ def audit(out: str, source: str | None = None) -> dict:
             if not m:
                 continue
             line = int(m.group(1))
-            idx = line - 2          # 表头占 1 行
-            if idx < 0 or idx >= len(srows):
+            if by_line:
+                idx = by_line.get(line)
+            else:
+                idx = line - header_line - 1
+            if idx is None or idx < 0 or idx >= len(srows) or line in blank_set:
                 bad += 1
                 continue
             fld = c.get("field")
-            if fld not in src["header"]:
+            src_header = [strip_text(h) for h in src["header"]]
+            if fld not in src_header:
                 bad += 1
                 continue
-            actual = srows[idx][src["header"].index(fld)]
+            actual = srows[idx][src_header.index(fld)] if src_header.index(fld) < len(srows[idx]) else ""
             checked += 1
             if strip_text(actual) != strip_text(c.get("old", "")):
                 bad += 1

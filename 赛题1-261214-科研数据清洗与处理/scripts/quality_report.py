@@ -44,9 +44,61 @@ def _tokens(metric_rules):
     return {k: [str(x) for x in v] for k, v in t.items() if isinstance(v, list)}
 
 
+def _load_tokens(work: str):
+    parsed = load_json_maybe(os.path.join(work, "parsed_inputs.json"))
+    if isinstance(parsed.get("tokens"), dict) and parsed["tokens"]:
+        return parsed["tokens"]
+    # 兜底：在 work/ 里找指标规则副本（不写死文件名），按 JSON/YAML 通用方式读
+    for name in sorted(os.listdir(work)) if os.path.isdir(work) else []:
+        low = name.casefold()
+        if "rule" in low and low.endswith((".yaml", ".yml", ".json")):
+            obj = load_yaml_maybe(os.path.join(work, name))
+            tk = _tokens(obj) if isinstance(obj, dict) else {}
+            if tk:
+                return tk
+    return None
+
+
+def _esc_xml(s) -> str:
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def write_missing_rate_svg(path: str, field_stats: list[dict]) -> str:
+    """按字段缺失率画一张确定性 SVG 概览（无时间戳、无随机数；用于快速核对）。"""
+    rows = [f for f in field_stats]
+    n = max(1, len(rows))
+    bar_h, gap = 18, 7
+    left, right, top = 170, 70, 34
+    width = 720
+    height = top + n * (bar_h + gap) + 26
+    plot_w = width - left - right
+    max_rate = max([f["missing_rate"] for f in rows] + [0.01])
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+           f'viewBox="0 0 {width} {height}" role="img" aria-label="missing rate by field">',
+           '<style>text{font-family:Arial,Helvetica,sans-serif;font-size:12px;fill:#1f2937}'
+           '.t{font-size:14px;font-weight:700}.m{font-size:11px;fill:#6b7280}</style>',
+           '<rect width="100%" height="100%" fill="#ffffff"/>',
+           f'<text class="t" x="{left}" y="20">各字段缺失率（清洗后落盘表重算）</text>']
+    for i, f in enumerate(rows):
+        y = top + i * (bar_h + gap)
+        rate = f["missing_rate"]
+        w = max(0.0, min(1.0, rate / max_rate)) * plot_w
+        label = _esc_xml(f["field"])[:26]
+        out.append(f'<text x="{left - 8}" y="{y + bar_h - 4}" text-anchor="end">{label}</text>')
+        out.append(f'<rect x="{left}" y="{y}" width="{plot_w}" height="{bar_h}" fill="#f1f5f9"/>')
+        out.append(f'<rect x="{left}" y="{y}" width="{w:.1f}" height="{bar_h}" fill="#2563eb"/>')
+        out.append(f'<text class="m" x="{left + plot_w + 6}" y="{y + bar_h - 4}">'
+                   f'{rate * 100:.2f}% (n={f["n_missing"]})</text>')
+    out.append(f'<text class="m" x="{left}" y="{height - 8}">'
+               f'分母为清洗后表行数；ND/&lt;LOD/录入缺失 三态合计；真值 0 不计入缺失。</text>')
+    out.append('</svg>')
+    write_text(path, "\n".join(out) + "\n")
+    return path
+
+
 def build(work: str, out: str, case: dict | None = None) -> dict:
-    metric_rules = load_yaml_maybe(os.path.join(work, "metric_rules.copy.yaml"))
-    tokens = _tokens(metric_rules) if metric_rules else None
+    tokens = _load_tokens(work)
 
     values = load_json_maybe(os.path.join(work, "values.clean.json"))
     accounting = load_json_maybe(os.path.join(work, "row_accounting.json"))
@@ -57,6 +109,16 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     states_log = _read_csv(os.path.join(out, "missing_states.csv"))
     outliers = _read_csv(os.path.join(out, "outlier_flags.csv"))
     rules = load_json_maybe(os.path.join(work, "rules.json"))
+    approx_groups = load_json_maybe(os.path.join(work, "approx_duplicates.json"))
+    if not isinstance(approx_groups, list):
+        approx_groups = []
+    pk_conflicts = load_json_maybe(os.path.join(work, "primary_key_conflicts.json"))
+    if not isinstance(pk_conflicts, list):
+        pk_conflicts = []
+    date_fields = {f["field"] for f in (profile.get("fields") or []) if f.get("datetime_like")}
+    date_records = values.get("datetime_records") or {}
+    if isinstance(date_records, dict):
+        date_fields |= {x.get("field") for x in (date_records.get("refused") or []) if x.get("field")}
 
     clean_path = os.path.join(out, "clean_table.csv")
     ds = read_table(clean_path)
@@ -87,6 +149,40 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
             "n_true_zero": cnt["true_zero"], "n_number": cnt["number"],
             "n_text": cnt["text"], "n_empty_in_table": cnt["blank"],
         })
+
+    # ---------- 描述性统计（仅观测值；不插补、不做总体推断） ----------
+    import statistics as _st
+    descriptive = {}
+    for j, name in enumerate(header):
+        f = next((x for x in field_stats if x["field"] == name), {})
+        obs = []
+        for r in rows:
+            st, dec, _ = classify_cell(r[j] if j < len(r) else "", tokens)
+            if dec is not None:
+                obs.append(float(dec))
+        item = {"field": name, "n_rows": len(rows), "n_observed": len(obs),
+                "n_missing": f.get("n_missing", 0), "n_true_zero": f.get("n_true_zero", 0)}
+        if obs:
+            item["min"] = round(min(obs), 6)
+            item["max"] = round(max(obs), 6)
+            if len(obs) >= 4:
+                try:
+                    q = _st.quantiles(obs, n=4, method="inclusive")
+                    item["p25"], item["median"], item["p75"] = round(q[0], 6), round(q[1], 6), round(q[2], 6)
+                except _st.StatisticsError:
+                    item["median"] = round(_st.median(obs), 6)
+            else:
+                item["median"] = round(_st.median(obs), 6)
+            item["note"] = "仅观测值描述统计；未插补、不做总体统计推断"
+        else:
+            item["note"] = "无非空可解析数值（全部缺失或非数值）"
+        descriptive[name] = item
+
+    # ---------- 确定性 SVG 概览图（只依赖落盘表重算的字段统计） ----------
+    fig_rel = "figures/missing_rate_by_field.svg"
+    write_missing_rate_svg(os.path.join(out, fig_rel), field_stats)
+    figures = [{"path": fig_rel, "type": "svg",
+                "description": "各字段缺失率概览（由清洗后落盘表重算，确定性生成，无时间戳）"}]
 
     # ---------- 与变更日志交叉核对 ----------
     change_by_field = Counter(c["field"] for c in changes)
@@ -185,9 +281,10 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     # ---------- 工单逐项核对（每条要求都要能指到证据） ----------
     conversions = (unit_map or {}).get("conversions") or []
     wo_text = wo.find_workorder(work)
+    date_converted = len((date_records or {}).get("converted") or []) if isinstance(date_records, dict) else 0
     facts = {"missing": sum(f["n_missing"] for f in field_stats),
-             "duplicate": n_dropped,
-             "unit": len(conversions),
+             "duplicate": n_dropped + len(approx_groups) + len(pk_conflicts),
+             "unit": len(conversions) + date_converted,
              "outlier": len(outliers),
              "report": len(checks),
              "n_artifacts": len([n for n in os.listdir(out) if os.path.isfile(os.path.join(out, n))])}
@@ -235,12 +332,58 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
             "detail": f"{len(unit_map['refused'])} 个单元格的单位未登记换算关系，已保留原值并标记。",
             "impact": "值未换算", "resolved": False,
         })
-    unknown_fields = [f["field"] for f in field_stats if f["n_text"]]
+    profile_fields = {pf.get("field"): pf for pf in (profile.get("fields") or []) if isinstance(pf, dict)}
+    unknown_fields = []
+    for f in field_stats:
+        if not f["n_text"] or f["field"] in date_fields:
+            continue
+        pf = profile_fields.get(f["field"]) or {}
+        # 纯文本/分类列（如样品编号）是正常取值；只有"本应是数值的列混入文本"才算异常
+        if pf and (pf.get("n_number", 0) == 0 and pf.get("n_missing", 0) == 0):
+            continue
+        unknown_fields.append(f["field"])
     if unknown_fields:
         uncertainty.append({
             "item": "non_numeric_text",
             "detail": f"字段 {unknown_fields} 存在无法解析为非数值的文本，已原样保留并登记，未猜测语义。",
             "impact": "字段级", "resolved": False,
+        })
+    date_refused = (date_records or {}).get("refused") or [] if isinstance(date_records, dict) else []
+    if date_refused:
+        uncertainty.append({
+            "item": "datetime_refused",
+            "detail": f"{len(date_refused)} 个日期时间单元格因日/月顺序有歧义或非法而保留原文，未猜测时区与排列顺序（见 datetime_records / 报告 5 节）。",
+            "impact": "格式未归一", "resolved": False,
+        })
+    if approx_groups:
+        uncertainty.append({
+            "item": "approx_duplicates",
+            "detail": f"发现 {len(approx_groups)} 组归一化后相同的近似重复（大小写/空白/单位或数值写法差异），默认仅标记不删除；需工单确认是否合并。",
+            "impact": f"涉及 {sum(g.get('n_rows', 2) for g in approx_groups)} 行", "resolved": False,
+        })
+    if pk_conflicts:
+        uncertainty.append({
+            "item": "primary_key_conflicts",
+            "detail": f"主键重复但其余字段有差异的记录组 {len(pk_conflicts)} 组（可能是不同批次/重复测量），只能标记，需人工确认。",
+            "impact": f"涉及 {sum(len(g.get('row_ids', [])) for g in pk_conflicts)} 行", "resolved": False,
+        })
+    if (accounting.get("n_blank_rows_skipped") or 0) > 0:
+        uncertainty.append({
+            "item": "blank_rows_skipped",
+            "detail": f"源文件中有 {accounting['n_blank_rows_skipped']} 个全空行，不是数据记录，已跳过并登记行号，不计入 raw。",
+            "impact": "无（非数据行）", "resolved": True,
+        })
+    if (accounting.get("n_preamble_lines") or 0) > 0:
+        uncertainty.append({
+            "item": "preamble_skipped",
+            "detail": f"表头前有 {accounting['n_preamble_lines']} 行标题/说明（原文已写入 work/input_snapshot.json 与 00_manifest），已按非数据行跳过。",
+            "impact": "无（说明行）", "resolved": True,
+        })
+    if accounting.get("primary_key_inferred"):
+        uncertainty.append({
+            "item": "primary_key_inferred",
+            "detail": f"字典未声明主键，按字段角色推断主键为 {accounting.get('primary_key')}；主键冲突判定据此，需人工确认。",
+            "impact": "重复判定", "resolved": False,
         })
     if wo_cov["unmapped_items"]:
         uncertainty.append({
@@ -272,6 +415,12 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     L.append("")
     L.append("> 本报告所有数字均由落盘后的 `clean_table.csv` 重新统计得到，"
              "不引用清洗过程中的内存中间值；对不上的项已列入「一致性自检」。")
+    L.append(f"- 概览图：`{fig_rel}`；描述性统计（仅观测值）：`descriptive_stats.csv`")
+    if values.get("table_meta"):
+        tm = values["table_meta"]
+        L.append(f"- 源表结构：表头在第 {tm.get('header_line')} 行；"
+                 f"跳过说明行 {len(tm.get('preamble') or [])} 行、全空行 {len(tm.get('blank_rows_skipped') or [])} 行"
+                 + (f"；多 sheet 时选用 `{tm.get('sheet_chosen')}`" if tm.get("sheet_chosen") else ""))
     L.append("")
 
     L.append("## 1. 字段级问题清单")
@@ -323,16 +472,26 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
              "可只凭该文件复跑。")
     L.append("")
 
-    L.append("## 4. 重复记录")
+    L.append("## 4. 重复记录与主键冲突")
     L.append("")
     L.append(f"- 删除完全重复行 **{n_dropped}** 行（保留首次出现），逐行登记在 `dropped_rows.csv`："
-             f"`row_id / kept_row_id / locator / kept_locator`。")
+             f"`row_id / kept_row_id / locator / kept_locator`（locator 为源文件物理行号）。")
     if accounting.get("n_trailing_duplicate_rows"):
         L.append(f"- 其中表尾连续追加副本 **{accounting['n_trailing_duplicate_rows']}** 行"
                  f"（导出的追加块），其余为表内自带重复。")
-    L.append(f"- 清洗后表内仍有重复组 **{len(dup_groups)}** 组"
-             f"（若不为 0 说明存在需人工确认的近似重复）。")
-    L.append("- 近似重复（仅大小写/空格/单位写法不同）默认**只标记不删除**，需工单确认。")
+    L.append(f"- 近似重复（大小写/空白/单位写法/数值写法不同，归一化后相同）：**{len(approx_groups)}** 组；"
+             f"默认只标记不删除，见 `approx_duplicates.csv`。")
+    for g in approx_groups[:20]:
+        L.append(f"  - 组 {g['group_id']}：保留源行 {g['kept_row_id']}，涉及行 {g['row_ids']}；"
+                 f"差异字段 {', '.join(g['fields_diff']) or '—'}；处置 `{g['recommended_action']}`")
+    if len(approx_groups) > 20:
+        L.append(f"  - （其余 {len(approx_groups) - 20} 组见 `approx_duplicates.csv`）")
+    L.append(f"- 主键重复但其余字段不同：**{len(pk_conflicts)}** 组（主键 `{accounting.get('primary_key') or '未识别'}`"
+             + ("，由字段角色推断" if accounting.get("primary_key_inferred") else "") + "）；"
+             f"只标记不合并，见 `primary_key_conflicts.csv`。")
+    for g in pk_conflicts[:20]:
+        L.append(f"  - 主键 {g['key_value']}：涉及行 {g['row_ids']}；差异字段 {', '.join(g['differing_fields'])}")
+    L.append(f"- 清洗后表内完全重复组 **{len(dup_groups)}** 组（应为 0）。")
     L.append("")
 
     L.append("## 5. 格式与单位转换")
@@ -347,6 +506,10 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
              "乘回 `inverse` 可还原原值。")
     if not conversions:
         L.append("- 本案例数据未出现单位后缀差异，换算分支未被触发（已在不确定项中说明）。")
+    L.append(f"- 日期/时间归一（ISO 8601，保留原时区、不假设时区）：改动 **{date_converted}** 个单元格；"
+             f"因日/月顺序有歧义或非法而保留原文 **{len(date_refused)}** 个。")
+    if date_refused:
+        L.append("  - 拒绝明细见 `datetime_records`（result.json）与不确定项。")
     L.append("")
 
     L.append("## 5b. 工单逐项核对")
@@ -431,6 +594,13 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
                 i["state_counts"]["true_zero"], i["n_flagged_outlier"], i["n_changes"],
                 i["notes"]] for i in issues])
 
+    write_csv(os.path.join(out, "descriptive_stats.csv"),
+              ["field", "n_rows", "n_observed", "n_missing", "n_true_zero",
+               "min", "p25", "median", "p75", "max", "note"],
+              [[i["field"], i["n_rows"], i["n_observed"], i["n_missing"], i["n_true_zero"],
+                i.get("min", ""), i.get("p25", ""), i.get("median", ""), i.get("p75", ""),
+                i.get("max", ""), i["note"]] for i in descriptive.values()])
+
     verification = {
         "case_id": (case or {}).get("case_id"),
         "checks": checks, "all_pass": all_ok, "n_failed": n_failed,
@@ -449,6 +619,10 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
         "quality_report": report_rel,
         "field_issues": issues,
         "issues": issues,
+        "descriptive_stats": descriptive,
+        "figures": figures,
+        "approx_duplicates": approx_groups,
+        "primary_key_conflicts": pk_conflicts,
         "uncertainty": uncertainty,
         "verification": {k: v for k, v in verification.items() if k != "checks"},
         "workorder_coverage": wo_cov,

@@ -14,6 +14,11 @@
   3. 编码：gb18030 编码的中文表头要能正确读出（不能靠 latin-1 强行读）
   4. 表头重复：两列同名 → 改名并留痕，不能静默覆盖
   5. 空表：只有表头 → 走 failed 分支，不产出假数据
+  6. 近似重复与主键冲突：单位写法不同但归一后相同只标记；主键重复但值不同只标记
+  7. 单位不明/未登记：拒绝换算并保留原值（含单位后缀），不静默去后缀
+  8. 日期时间：无歧义格式归一为 ISO 8601；日/月顺序有歧义则保留原文并登记拒绝
+  9. 标题说明行与全空行：跳过但不丢 locator（仍按源文件物理行号回查）
+ 10. 无 PyYAML 的 YAML 兜底解析 + 多写法数据字典归一
 
 用法
 ----
@@ -32,6 +37,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clean_pipeline  # noqa: E402
+import profile_table  # noqa: E402
 from cleanlib import read_table, sha256  # noqa: E402
 
 RESULTS: list[dict] = []
@@ -110,6 +116,93 @@ def case_empty(tmp):
         check("empty_table", False, f"空表抛异常未处置: {type(e).__name__}: {e}")
 
 
+
+def case_approx_and_pk(tmp):
+    t, d, w, o = (os.path.join(tmp, f) for f in ("ap.csv", "ap.json", "apw", "apo"))
+    _csv(t, ["sample", "conc"], [["S1", "10"], ["S1", "12"],
+                                 ["S2", "3.2 µg/mL"], ["S2", "3.2 ug/mL"]])
+    json.dump({"units": {"conc": "mg/L"}, "physical_bounds": {"conc": [0, 1000]},
+               "primary_key": "sample"},
+              open(d, "w", encoding="utf-8"), ensure_ascii=False)
+    r = clean_pipeline.run(t, w, o, dictionary_path=d)
+    approx = r["approx_duplicates"]
+    pk = r["primary_key_conflicts"]
+    ok = (len(approx) == 1 and approx[0]["row_ids"] == [3, 4]
+          and len(pk) == 1 and pk[0]["key_value"] == "S1" and pk[0]["row_ids"] == [1, 2]
+          and r["accounting"]["dropped"] == 0)
+    check("approx_dup_and_pk_conflict_flag_only", ok,
+          f"近似重复组 {[(g['row_ids'], g['fields_diff']) for g in approx]}；"
+          f"主键冲突 {[(g['key_value'], g['row_ids']) for g in pk]}；未删除任何行")
+
+
+def case_unit_refused(tmp):
+    t, d, w, o = (os.path.join(tmp, f) for f in ("ur.csv", "ur.json", "urw", "uro"))
+    _csv(t, ["sample", "conc", "age"], [["S1", "3.2 lbs", "3.2 µg/mL"], ["S2", "12", "7"]])
+    json.dump({"units": {"conc": "mg/L"}}, open(d, "w", encoding="utf-8"), ensure_ascii=False)
+    r = clean_pipeline.run(t, w, o, dictionary_path=d)
+    refused = r["unit_records"]["refused"]
+    reasons = {x["reason"] for x in refused}
+    row0 = r["clean_rows"][0]
+    ok = (len(refused) == 2 and any("未登记" in str(x) for x in reasons) and "target_unit_unknown" in reasons
+          and row0[1] == "3.2 lbs" and row0[2] == "3.2 µg/mL")
+    check("unit_unknown_refused_keeps_raw", ok,
+          f"拒绝 {len(refused)} 处，原因 {sorted(str(x) for x in reasons)}；保留原值 {row0[1:]}（未静默去后缀）")
+
+
+def case_datetime(tmp):
+    t, w, o = (os.path.join(tmp, f) for f in ("dt.csv", "dtw", "dto"))
+    _csv(t, ["sample", "when"], [["S1", "2024/1/5"], ["S2", "2024-01-06 08:30"],
+                                 ["S3", "05/01/2024"], ["S4", "2024年2月3日"]])
+    r = clean_pipeline.run(t, w, o)
+    dr = r["datetime_records"]
+    got = [row[1] for row in r["clean_rows"]]
+    ok = (len(dr["converted"]) == 3 and len(dr["refused"]) == 1
+          and dr["refused"][0]["reason"] == "ambiguous_day_month_order"
+          and got == ["2024-01-05", "2024-01-06T08:30:00", "05/01/2024", "2024-02-03"])
+    check("datetime_iso_or_refuse_ambiguous", ok,
+          f"归一 {len(dr['converted'])} 个、拒绝 {len(dr['refused'])} 个；清洗后 {got}")
+
+
+def case_preamble_blank(tmp):
+    t, w, o = (os.path.join(tmp, f) for f in ("pb.csv", "pbw", "pbo"))
+    with open(t, "w", encoding="utf-8", newline="") as fh:
+        fh.write("Published aggregate table (replica)\nSample,conc\nS1,-999\n\nS2,3.5\n")
+    r = clean_pipeline.run(t, w, o)
+    meta = r["table_meta"]
+    ch = [c for c in r["changes"] if c["rule_id"] == "R03"]
+    ok = (meta.get("header_line") == 2 and len(meta.get("preamble") or []) == 1
+          and meta.get("blank_rows_skipped") == [4] and r["accounting"]["raw"] == 2
+          and ch and ch[0]["locator"].endswith("#L3#conc"))
+    check("preamble_blank_rows_keep_physical_locator", ok,
+          f"表头行 {meta.get('header_line')}，说明行 {len(meta.get('preamble') or [])}，"
+          f"空行 {meta.get('blank_rows_skipped')}，raw={r['accounting']['raw']}，"
+          f"变更 locator={ch[0]['locator'] if ch else None}")
+
+
+def case_yaml_and_dict_schema(tmp):
+    yaml_text = ("metrics:\n  conc: {unit: mg/L, bounds: [0, 500]}\n"
+                 "fault_tokens:\n  sentinel: [\"-999\"]\n")
+    obj = profile_table.mini_yaml_load(yaml_text)
+    tokens = profile_table.collect_tokens(obj)
+    bounds = profile_table.collect_bounds({}, obj)
+    units = profile_table.collect_units({}, obj)
+    d2 = {"fields": {"sample": {"role": "id", "primary_key": True},
+                     "conc": {"unit": "mg/L", "range": [0, 500]}},
+          "qc_rules": [{"rule": "sentinel_-999_is_missing", "tokens": ["-999"]}]}
+    nd = profile_table.normalize_dictionary(d2)
+    yp = os.path.join(tmp, "d.yaml")
+    open(yp, "w", encoding="utf-8").write(
+        "units:\n  conc: mg/L\nphysical_bounds:\n  conc: [0, 500]\nprimary_key: sample\n")
+    loaded = profile_table.load_struct_maybe(yp)
+    ok = (obj.get("metrics", {}).get("conc", {}).get("unit") == "mg/L"
+          and tokens.get("sentinel") == ["-999"] and bounds.get("conc") == [0.0, 500.0]
+          and units.get("conc") == "mg/L"
+          and nd["units"].get("conc") == "mg/L" and nd["bounds"].get("conc") == [0.0, 500.0]
+          and nd["primary_key"] == "sample" and nd["tokens"].get("sentinel") == ["-999"]
+          and loaded.get("units", {}).get("conc") == "mg/L")
+    check("yaml_fallback_and_dict_schema", ok,
+          f"内置YAML解析 tokens={tokens} bounds={bounds}；字典 schema 归一 pk={nd['primary_key']}")
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
@@ -126,6 +219,16 @@ def main():
     case_dup_header(tmp)
     print("\n[5] 空表")
     case_empty(tmp)
+    print("\n[6] 近似重复与主键冲突")
+    case_approx_and_pk(tmp)
+    print("\n[7] 单位不明/未登记拒绝")
+    case_unit_refused(tmp)
+    print("\n[8] 日期时间归一/拒绝")
+    case_datetime(tmp)
+    print("\n[9] 标题说明行与全空行")
+    case_preamble_blank(tmp)
+    print("\n[10] 无 PyYAML 兜底 / 字典 schema 归一")
+    case_yaml_and_dict_schema(tmp)
 
     n_fail = sum(1 for r in RESULTS if not r["pass"])
     print(f"\n结果: {len(RESULTS) - n_fail}/{len(RESULTS)} 通过")

@@ -1,0 +1,28 @@
+{
+  "_comment": "数据字典模板：字段语义 / 单位 / 物理范围 / 主键 / QC 词表。字段名换成你的表头即可；也支持 fields 嵌套写法。",
+  "version": "dictionary-template-v1",
+  "primary_key": "sample_id",
+  "units": {
+    "conc": "mg/L",
+    "age": "day",
+    "compressive_strength": "MPa"
+  },
+  "physical_bounds": {
+    "conc": [0, 1000],
+    "age": [1, 365],
+    "compressive_strength": [0, 100]
+  },
+  "fields": {
+    "sample_id": {"role": "id", "primary_key": true, "description": "样品编号（唯一标识）"},
+    "conc": {"role": "measurement", "unit": "mg/L", "bounds": [0, 1000], "description": "浓度"},
+    "age": {"role": "time", "unit": "day", "bounds": [1, 365], "description": "龄期/时间"},
+    "compressive_strength": {"role": "target_metric", "unit": "MPa", "bounds": [0, 100]}
+  },
+  "qc_rules": [
+    {"rule": "sentinel_-999_is_missing", "state": "ND", "tokens": ["-999", "-9999"], "detail": "哨兵值不是数值，判为未检测"},
+    {"rule": "below_lod_is_censored", "state": "<LOD", "tokens": ["<LOD", "低于检出限"], "detail": "删失值单列"},
+    {"rule": "blank_is_entry_missing", "state": "blank", "tokens": ["", "NA", "N/A"], "detail": "录入缺失"},
+    {"rule": "true_zero_kept", "state": "true_zero", "tokens": ["0"], "detail": "真值 0 是有效观测"}
+  ],
+  "notes": "未知单位或未登记换算系数一律拒绝换算并保留原值；不插补缺失/非法源值。"
+}

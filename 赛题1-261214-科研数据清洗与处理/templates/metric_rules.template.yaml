@@ -1,0 +1,24 @@
+# 指标单位与 QC 规则模板（YAML；缺 PyYAML 时脚本用内置解析器兜底）
+# 字段名与表头一致；role 仅用于避免对编号列做数值异常诊断。
+version: metric-rules-template-v1
+default_unit: as_declared
+
+metrics:
+  conc:   {unit: mg/L, bounds: [0, 1000], role: measurement}
+  age:    {unit: day,  bounds: [1, 365],  role: time}
+  strength: {unit: MPa, bounds: [0, 100], role: target_metric}
+
+fault_tokens:
+  sentinel: ["-999", "-9999"]
+  blank:    ["", " ", "NA", "N/A", "null", "nan"]
+  nd:       ["ND", "未检测", "not detected"]
+  lod:      ["<LOD", "低于检出限"]
+
+precision:
+  keep_decimal_places: true
+  round_on_convert: false
+
+outliers:
+  method: tukey_far_out          # Q1-k*IQR / Q3+k*IQR；只标记不删除不盖帽
+  iqr_multiplier: 3.0
+  physical_bounds_first: true
