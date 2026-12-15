@@ -1,0 +1,15 @@
+{
+  "_comment": "最小覆盖计划模板：只填你要覆盖的字段即可；未填字段由 plan_chart.py 自动补全并校验。不要照抄示例列名。",
+  "chart_type": "box_strip | bar_error | scatter_trend | heatmap_corr | line_series | histogram_density | stacked_bar",
+  "purpose": "comparison | distribution | relationship | trend | composition | multivariate",
+  "x": "分组列/自变量/时间列 字段名",
+  "y": ["要画的数值字段1", "要画的数值字段2"],
+  "group": "可选：散点着色分组列（null 表示不分组）",
+  "orientation": "v | h（仅 bar_error；类别>10 自动 h）",
+  "title": "可选：图内简短标题（不作为图注标题的唯一来源）",
+  "language": "zh | en（图注语言；默认随任务文本）",
+  "figure": {"width_mm": 89.0, "height_mm": 82.0},
+  "export": {"formats": ["svg", "png", "pdf"], "png_dpi": 300, "svg_text_as_text": true, "pdf_fonttype": 42},
+  "stats": {"alpha": 0.05, "test": "auto", "pairwise": "holm"},
+  "notes": ["可选：人工补充的说明（进 result.json.uncertainty/notes）"]
+}
