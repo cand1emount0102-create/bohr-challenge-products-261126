@@ -1,0 +1,121 @@
+{
+  "_comment": "可复用主题与配色配置（与 scripts/theme.py 常量一致；二次复用时可改此处并同步到 theme.py 或自行 import theme.py）",
+  "name": "accessible-light",
+  "palette_name": "Okabe-Ito (colorblind-safe)",
+  "palette": [
+    "#0072B2",
+    "#CC79A7",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#000000",
+    "#F0E442"
+  ],
+  "markers": [
+    "o",
+    "s",
+    "^",
+    "D",
+    "v",
+    "P",
+    "X",
+    "*"
+  ],
+  "linestyles": [
+    "-",
+    "--",
+    "-.",
+    ":",
+    [
+      0,
+      [
+        3,
+        1,
+        1,
+        1
+      ]
+    ],
+    [
+      0,
+      [
+        5,
+        1
+      ]
+    ],
+    "-",
+    "--"
+  ],
+  "hatches": [
+    "",
+    "///",
+    "...",
+    "xx",
+    "\\\\",
+    "++",
+    "..",
+    "//"
+  ],
+  "font_sizes_pt": {
+    "base": 9.0,
+    "tick": 8.0,
+    "label": 9.0,
+    "panel_title": 9.0,
+    "suptitle": 10.0,
+    "legend": 8.0,
+    "annot": 8.0,
+    "n_label": 7.5
+  },
+  "min_font_pt": 7.0,
+  "linewidth_pt": {
+    "data": 1.1,
+    "error": 0.9,
+    "axis": 0.7,
+    "grid": 0.4,
+    "median": 1.2
+  },
+  "min_linewidth_pt": 0.5,
+  "figure_mm": {
+    "single_col": 89.0,
+    "double_col": 170.0,
+    "single_height": 82.0,
+    "heatmap": [
+      120.0,
+      108.0
+    ]
+  },
+  "export": {
+    "svg_text_as_text": true,
+    "pdf_fonttype": 42,
+    "png_dpi": 300,
+    "seed": 20261214,
+    "svg_hashsalt": "viz-skill-20261214",
+    "source_date_epoch": 1797000000
+  },
+  "font_candidates": {
+    "cjk": [
+      "Microsoft YaHei",
+      "SimHei",
+      "PingFang SC",
+      "Noto Sans CJK SC",
+      "Noto Sans SC",
+      "Source Han Sans SC",
+      "WenQuanYi Zen Hei",
+      "Arial Unicode MS"
+    ],
+    "latin": [
+      "Arial",
+      "Helvetica",
+      "Liberation Sans",
+      "DejaVu Sans"
+    ]
+  },
+  "accessibility_thresholds": {
+    "min_grayscale_delta_e": 5.0,
+    "min_cvd_delta_e": 4.0,
+    "cvd_simulation": [
+      "deuteranopia",
+      "protanopia"
+    ]
+  }
+}
