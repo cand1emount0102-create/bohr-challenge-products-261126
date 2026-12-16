@@ -161,9 +161,43 @@ ALIASES = {
     "changes": ("changes", "change_log", "rules", "transform_log", "provenance"),
 }
 
+# 平台案例的契约字段名不可预知；除了精确/别名，再按语义关键词做一次匹配。
+# 顺序很重要：先匹配更具体的对象，再匹配通用词。
+SEMANTIC_PATTERNS = (
+    ("case_id", ("caseid", "case")),
+    ("figures", ("figure", "image", "svg", "plot", "chart")),
+    ("asset_mapping", ("asset", "material", "mapping")),
+    ("style_config", ("style", "token", "theme", "visual")),
+    ("preserved_content", ("preserv", "retain", "kept", "content")),
+    ("generation_record", ("generat", "provenance", "prompt")),
+    ("style_audit", ("audit", "check", "verify")),
+    ("sources", ("source", "evidence", "locator")),
+    ("uncertainty", ("uncert", "limit")),
+    ("changes", ("change", "log")),
+)
+
+
+def _norm_key(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s).lower())
+
+
+def _semantic_pick(name: str, values: dict):
+    """按语义关键词找值；只在精确/别名都失败时启用，并只取最贴近的一个。"""
+    nk = _norm_key(name)
+    for target, kws in SEMANTIC_PATTERNS:
+        if not any(kw in nk for kw in kws):
+            continue
+        cands = [(k, v) for k, v in values.items()
+                 if any(kw in _norm_key(k) for kw in kws)]
+        if not cands:
+            continue
+        cands.sort(key=lambda kv: sum(kw in _norm_key(kv[0]) for kw in kws), reverse=True)
+        return cands[0][1], True
+    return None, False
+
 
 def _pick(name: str, values: dict):
-    """按精确名 -> 别名字 -> 大小写无关 的顺序取值。"""
+    """精确名 -> 别名字 -> 大小写无关 -> 语义关键词。"""
     if name in values:
         return values[name], True
     low = name.lower()
@@ -175,7 +209,7 @@ def _pick(name: str, values: dict):
             for a in alias_group:
                 if a in values:
                     return values[a], True
-    return None, False
+    return _semantic_pick(name, values)
 
 
 def _default_for(t: str):

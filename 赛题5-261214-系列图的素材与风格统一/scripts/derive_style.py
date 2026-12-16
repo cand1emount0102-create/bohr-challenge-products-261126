@@ -127,6 +127,19 @@ def build_style(case: dict, case_path: str | None, override: dict | None) -> dic
         "changes": [],
         "uncertainty": notes,
     }
+    # 对象级样式表：让"指定对象用对素材/画法"可被逐条核验，也让新图可直接查表
+    objects = [str(o) for o in (case.get("objects") or [])] or list(palette)
+    cfg["object_style"] = {
+        obj: {
+            "token": ordered[i % len(ordered)] if ordered else None,
+            "token_name": list(palette)[i % len(palette)] if palette else None,
+            "shape_rule": "沿用输入图稿中该对象的形状；不为统一而改形",
+            "font_role": "title" if i == 0 else "body",
+            "stroke_role": "stroke.width",
+            "locator_rule": f"<figure>#object:{obj}",
+        }
+        for i, obj in enumerate(objects)
+    }
     if override:
         cfg = deep_merge(cfg, override)
         cfg["changes"].append({"action": "override", "detail": "Agent 依据 task.md 覆写令牌，见 override 内容"})

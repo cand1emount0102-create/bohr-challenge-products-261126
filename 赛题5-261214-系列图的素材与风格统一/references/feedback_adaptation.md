@@ -14,6 +14,9 @@
 | 映射/配置不可复用 | `asset_mapping.json` 是否以对象名为键、`style_config.json` 是否带版本与 `apply_to_new_figure` | 修 schema 与 `references/config_schema.md` 的降级规则 | 只在自然语言里说"可复用" |
 | 状态不诚实/证据不足 | `status`、`uncertainty`、`_contract_report.json` | 按实际失败项改 `partial/failed` 并补 locator | 把建议写成已完成、把未跑的检查写成已跑 |
 | 时间/请求数不够 | 运行日志与产物数量 | 精简 `SKILL.md`：细节留在 `references/`，主流程只保留 Step 1–6 | 删掉内容保留与守门步骤换速度 |
+| 契约字段名对不上，出现空字段 | `_contract_report.json#defaulted_by_type` / `missing` | 按语义把真实值补进 `values.json` 再跑 `contract_adapter.py`；必要时扩展 SEMANTIC_PATTERNS | 改契约字段名或交空数组/空串 |
+| 只给 1 张图 / 输入是位图 | `case#files`、实际图稿数 | 单图按 `partial` 并说明不可验证跨图一致性；位图输入按对象清单重建可编辑 SVG | 只交位图，或为了凑两张复制同一张 |
+| 未体现调用生图模型 | `generation_record.json` | 环境有生图工具就至少调用一次并记录采纳/拒绝；不可用则写清工具缺失原因 | 把未调用写成已调用，或把生图候选当权威图 |
 
 ## 修订纪律
 
