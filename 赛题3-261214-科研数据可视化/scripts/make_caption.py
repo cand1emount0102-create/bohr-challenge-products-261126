@@ -212,6 +212,34 @@ def write_stats_csv(stats: dict, out_dir: str) -> None:
                rows_pair)
 
 
+def _write_extra_rankings(plan: dict, stats: dict, out_dir: str) -> None:
+    """补两份可复核排名表：与目标变量的相关排序；多指标比较的效应量排序。"""
+    sdir = V.ensure_dir(os.path.join(out_dir, "stats"))
+    ct = plan.get("chart_type")
+    labels = plan.get("labels") or {}
+    vlab = labels.get("variable_labels") or {}
+    if ct == "heatmap_corr":
+        blk = (stats.get("panels") or {}).get((labels.get("panels") or [{}])[0].get("id"), {})
+        if blk.get("target_correlations"):
+            rows = [[d["variable"], vlab.get(d["variable"], d["variable"]), blk["target"], d["r"], d["n_pair"]]
+                    for d in blk["target_correlations"]]
+            _write_csv(os.path.join(sdir, "correlation_with_target.csv"),
+                       ["variable", "label", "target", "pearson_r", "n_pair"], rows)
+    if ct == "box_strip":
+        rows = []
+        for pl in labels.get("panels") or []:
+            blk = (stats.get("panels") or {}).get(pl["id"], {})
+            t = blk.get("test") or {}
+            es = t.get("effect_size") or {}
+            if es.get("value") is not None:
+                rows.append([pl["id"], pl["variable"], pl.get("display"), t.get("name"), es.get("name"),
+                             es.get("value"), t.get("p"), blk.get("n_valid")])
+        rows.sort(key=lambda r: -abs(float(r[5])))
+        if rows:
+            _write_csv(os.path.join(sdir, "effect_size_ranking.csv"),
+                       ["panel", "variable", "label", "test", "effect_size", "effect_value", "p", "n_valid"], rows)
+
+
 def make_caption_text(plan: dict, stats: dict, prep: dict, meta: dict, enc: dict) -> str:
     ct = plan["chart_type"]
     labels = plan["labels"]
@@ -248,10 +276,20 @@ def make_caption_text(plan: dict, stats: dict, prep: dict, meta: dict, enc: dict
                  + ("使用 log10 尺度（原数据跨度超过 100 倍且全为正），刻度为对数刻度，读数时注意" if (meta.get("panels", {}).get("a", {}) or {}).get("log_x") else "线性尺度")
                  + "；y 轴为线性尺度。\n")
     elif ct == "heatmap_corr":
-        L.append("**图形元素：** 下三角/完整矩阵均为 Pearson 相关系数 r，色标范围固定为 [-1, 1]（负相关=蓝，零=白，正相关=朱红，色盲友好的发散配色），"
+        L.append("**图形元素：** 完整矩阵为 Pearson 相关系数 r，色标范围固定为 [-1, 1]（负相关=蓝，零=白，正相关=朱红，色盲友好的发散配色），"
                  "每格内标注两位小数的 r 值作为颜色之外的第二编码；对角线 r=1 为自相关。"
                  "缺失值按成对完整观测（pairwise complete）计算，每对变量的有效 n 见 stats/summary_stats.csv。"
                  "相关不等于因果，仅描述线性关联强度。\n")
+        _hb = stats["panels"].get(labels["panels"][0]["id"], {})
+        if _hb.get("target_correlations"):
+            _vlab = labels.get("variable_labels") or {}
+            _parts = [f"{_vlab.get(d_['variable'], d_['variable'])} r = {d_['r']:.2f}（n={d_['n_pair']}）"
+                      for d_ in _hb["target_correlations"]]
+            _parts_sorted = [f"{_vlab.get(d_['variable'], d_['variable'])}（r = {d_['r']:.2f}）"
+                             for d_ in _hb["target_correlations"][:5]]
+            L.append(f"**与目标变量 {_vlab.get(_hb['target'], _hb['target'])} 的关联排序（按 |r| 降序，仅描述线性关联强度）：** "
+                     + "；".join(_parts_sorted) + "。完整逐对数值见 stats/summary_stats.csv（图内每格亦标注 r）；"
+                     "该排序由数据计算得出，用于提示后续建模/实验验证候选，不代表因果。\n")
     elif ct == "line_series":
         p0 = labels["panels"][0]
         L.append(f"**图形元素：** 横轴为有序/时间变量，纵轴为 {p0['ylabel']}；折线连接各 x 处的均值，"
@@ -273,8 +311,17 @@ def make_caption_text(plan: dict, stats: dict, prep: dict, meta: dict, enc: dict
     n_raw = acct.get("raw_rows", prep.get("raw_rows"))
     n_keep = acct.get("kept_analysis_rows", prep.get("analysis_rows"))
     n_drop = acct.get("dropped_duplicates", prep.get("dropped_duplicates", 0))
-    L.append(f"原始表 N = {n_raw} 行；完全重复整行 {n_drop} 行已按“保留首次出现”去重并逐行登记源定位"
-             f"（dropped_rows.csv），进入分析/作图的数据集 n = {n_keep} 行。"
+    _dpolicy = prep.get("duplicate_policy") or ""
+    _kept_dup = int(prep.get("kept_duplicates") or 0)
+    if n_drop:
+        _dup_txt = (f"完全重复整行 {n_drop} 行已按“保留首次出现”去重并逐行登记源定位（dropped_rows.csv），"
+                    f"口径来源：{prep.get('duplicate_policy_source') or _dpolicy}；")
+    elif _kept_dup:
+        _dup_txt = (f"检测到 {_kept_dup} 行完全重复记录，按口径（{prep.get('duplicate_policy_source') or _dpolicy}）"
+                    "仅标记未删除，全部保留在分析集（duplicate_flags.csv）；")
+    else:
+        _dup_txt = "未检测到完全重复整行；"
+    L.append(f"原始表 N = {n_raw} 行；" + _dup_txt + f"进入分析/作图的数据集 n = {n_keep} 行。"
              f"缺失单元格共 {miss.get('blank', 0) + miss.get('sentinel', 0)} 个"
              f"（空串 blank = {miss.get('blank', 0)}，哨兵值如 -999 判缺失 sentinel = {miss.get('sentinel', 0)}），"
              "全部按变量成对排除，不插补、不以均值/中位数/前值填补、不把哨兵当真实低值。")
@@ -334,6 +381,22 @@ def make_caption_text(plan: dict, stats: dict, prep: dict, meta: dict, enc: dict
         L.append("**统计检验与显著性：** " + " ".join(parts)
                  + " α = 0.05。图内在各面板标题标注主检验名称与 p 值，不绘制显著性星号/括号（避免与效应量混淆）；"
                  "两两比较的未校正 p、Holm 校正 p 与是否拒绝原假设逐行见 stats/pairwise_tests.csv。\n")
+        if ct == "box_strip" and len(labels.get("panels") or []) > 6:
+            _rk = []
+            for _pl in labels["panels"]:
+                _b = stats["panels"].get(_pl["id"], {})
+                _t = _b.get("test") or {}
+                _es = _t.get("effect_size") or {}
+                if _es.get("value") is not None:
+                    _rk.append((float(_es["value"]), _pl["display"], _es.get("name")))
+            _rk.sort(reverse=True)
+            if _rk:
+                _nm = {"eta_squared": "η²", "epsilon_squared": "ε²", "cohen_d": "Cohen's d",
+                       "rank_biserial_r": "r_rb"}
+                _top = "；".join(f"{d}（{_nm.get(nm, nm)} = {v:.3f}）" for v, d, nm in _rk[:3])
+                L.append(f"**关键指标（按效应量排序）：** 在 {len(_rk)} 个指标中，组间差异效应量最大的前 3 个为 "
+                         + _top + "。全部指标的检验统计量、p 值与效应量逐项见 stats/hypothesis_tests.csv 与 "
+                         "stats/effect_size_ranking.csv；效应量大表示该指标对分组的区分度高，不等同于因果或分类性能。\n")
     elif ct == "scatter_trend":
         blk = stats["panels"][labels["panels"][0]["id"]]
         if blk.get("pearson_r") is not None:
@@ -555,6 +618,7 @@ def make(work_dir: str, out_dir: str) -> dict:
         "variables": plan.get("variables"), "figure": plan.get("figure"),
     })
     write_stats_csv(stats, out_dir)
+    _write_extra_rankings(plan, stats, out_dir)
     caption = make_caption_text(plan, stats, prep, meta, enc)
     with open(os.path.join(out_dir, "caption.md"), "w", encoding="utf-8") as f:
         f.write(caption)

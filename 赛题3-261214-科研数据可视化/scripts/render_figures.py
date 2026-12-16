@@ -166,11 +166,29 @@ def draw_box_strip(ax, panel, rows, plan, stats, channels, font_info):
         span = (hi - lo) or max(1e-9, abs(hi) * 0.1 or 1.0)
         ax.set_ylim(lo - 0.08 * span, hi + 0.10 * span)
     pl = _plabel(plan, pid)
-    ax.set_ylabel(pl.get("ylabel") or var)
-    ax.set_xlabel(plan["labels"].get("x_axis") or plan["variables"].get("x") or "")
+    dense = len(plan.get("variables", {}).get("panels") or []) > 6
     phrase = _test_phrase(blk.get("test") or {})
     line2 = f"n = {n_valid}" + (f"; {phrase}" if phrase else "")
-    ax.set_title(f"({pid}) {pl.get('title_base')}\n{line2}", pad=5, loc="left")
+    xlab = plan["labels"].get("x_axis") or plan["variables"].get("x") or ""
+    if dense:
+        # 紧凑小多图：字号保持 ≥7 pt，标目拆两行防重叠；检验名与 p 值分行可读
+        yl = pl.get("ylabel") or var
+        if " (" in yl and ")" in yl:
+            head, tail = yl.split(" (", 1)
+            yl = f"{head}\n({tail}"
+        ax.set_ylabel(yl, fontsize=7.0, labelpad=1.5)
+        ax.set_xlabel(xlab, fontsize=7.0, labelpad=1.5)
+        ax.tick_params(axis="both", labelsize=7.0, pad=1.5)
+        for lab in ax.get_xticklabels():
+            lab.set_fontsize(7.0)
+        title_txt = f"({pid}) {pl.get('title_base')}\nn = {n_valid}"
+        if phrase:
+            title_txt += f"\n{phrase}"
+        ax.set_title(title_txt, pad=3.5, loc="left", fontsize=7.0)
+    else:
+        ax.set_ylabel(pl.get("ylabel") or var)
+        ax.set_xlabel(xlab)
+        ax.set_title(f"({pid}) {pl.get('title_base')}\n{line2}", pad=5, loc="left")
     ax.grid(axis="y", linestyle="-")
     ax.set_axisbelow(True)
     return {"legend_kind": "groups", "groups": groups}
@@ -550,7 +568,10 @@ def render(data_path: str, plan_path: str, stats_path: str, out_dir: str) -> dic
     H = float(plan["figure"]["height_mm"]) / 25.4
     dpi = int(plan["export"].get("png_dpi", 300))
     layout = plan["figure"].get("layout", "single")
-    if len(panels) <= 1:
+    if layout.startswith("grid") and layout[4:].isdigit():
+        ncols = int(layout[4:])
+        nrows = int(math.ceil(len(panels) / float(ncols)))
+    elif len(panels) <= 1:
         nrows, ncols = 1, 1
     elif len(panels) == 2:
         nrows, ncols = 1, 2
@@ -643,6 +664,9 @@ def render(data_path: str, plan_path: str, stats_path: str, out_dir: str) -> dic
     elif nrows == 1:
         left, right, top, bottom = 0.065, 0.99, 0.84, (0.29 if legend_spec else 0.21)
         wspace, hspace = 0.30, 0.0
+    elif layout.startswith("grid"):
+        left, right, top, bottom = 0.062, 0.995, 0.955, 0.082
+        wspace, hspace = 0.42, 0.78
     elif nrows == 2 and ncols == 2:
         left, right, top, bottom = 0.085, 0.985, 0.90, 0.175
         wspace, hspace = 0.27, 0.52

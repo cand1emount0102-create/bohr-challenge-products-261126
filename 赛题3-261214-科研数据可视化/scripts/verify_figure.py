@@ -374,31 +374,39 @@ def verify(work_dir: str, out_dir: str, result_path: str | None = None) -> dict:
         "位图 ≥300 dpi、画布匹配栏宽、SVG/PDF 矢量、PDF 嵌入 TrueType 字体")
 
     # 3) SVG 文字层
+    # 允许换行拆分（紧凑多面板会把长轴标目折成两行）：比对时把连续空白归一为单空格
+    import re as _re
+    joined_flat = _re.sub(r"\s+", " ", joined)
+    joined_alt = _re.sub(r"\s+", " ", joined.replace(" | ", " "))
+
+    def _has_txt(s: str) -> bool:
+        s = _re.sub(r"\s+", " ", str(s or ""))
+        return bool(s) and (s in joined_flat or s in joined_alt)
     missing_text = []
     if ct != "heatmap_corr":
         for pl in plan["labels"]["panels"]:
             pid = pl["id"]
-            base = str(pl.get("title_base") or "")
-            if base and base not in joined:
+            base = _re.sub(r"\s+", " ", str(pl.get("title_base") or ""))
+            if base and not _has_txt(base):
                 missing_text.append(f"panel_title:{base}")
-            ylab = str(pl.get("ylabel") or "")
-            if ylab and ylab not in joined:
+            ylab = _re.sub(r"\s+", " ", str(pl.get("ylabel") or ""))
+            if ylab and not _has_txt(ylab):
                 missing_text.append(f"ylabel:{ylab}")
         if plan["labels"].get("x_axis") and ct in ("scatter_trend", "line_series", "histogram_density", "stacked_bar"):
-            if plan["labels"]["x_axis"] not in joined:
+            if not _has_txt(plan["labels"]["x_axis"]):
                 missing_text.append(f"x_axis:{plan['labels']['x_axis']}")
     # 图例类别
     legend_labels = meta.get("legend_labels") or []
     for lab in legend_labels:
-        if str(lab) and str(lab) not in joined:
+        if str(lab) and not _has_txt(str(lab)):
             missing_text.append(f"legend:{lab}")
     # 单位（声明时必须在轴标目里出现）
     for pl in plan["labels"]["panels"]:
         if pl.get("variable") and pl.get("unit") and ct != "heatmap_corr":
-            if f"({pl['unit']})" not in joined:
+            if not _has_txt(f"({pl['unit']})"):
                 missing_text.append(f"unit:({pl['unit']})")
         if pl.get("variable") and pl.get("unit_unknown") and ct != "heatmap_corr":
-            if "unit: not specified in source" not in joined:
+            if not _has_txt("unit: not specified in source"):
                 missing_text.append("unit_unknown_note")
     add("svg_labels", "SVG 文字层：轴标目/单位/面板编号/图例齐全", not missing_text,
         f"texts={len(texts)}; missing={missing_text[:6]}",

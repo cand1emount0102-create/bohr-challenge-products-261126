@@ -480,6 +480,75 @@ def test19_grouped_scatter_trend(tmp):
     return "分组散点：按组着色/形状 + 每组 OLS 与 95% 置信带；整体与分组统计重算一致"
 
 
+def test20_many_metrics_full_coverage(tmp):
+    d = os.path.join(tmp, "t20", "input")
+    rng = random.Random(61)
+    cols = [f"metric_{i:02d}" for i in range(13)] + ["class"]
+    rows = []
+    for g in ("1", "2", "3"):
+        shift = {"1": 0.0, "2": 0.6, "3": 1.2}[g]
+        for _ in range(22):
+            vals = [f"{shift * (i + 1) * 0.3 + rng.gauss(0, 1.0):.3f}" + (" " if i == 12 else "") for i in range(13)]
+            if rng.random() < 0.03:
+                vals[0] = ""
+            if rng.random() < 0.03:
+                vals[1] = "-999"
+            rows.append(vals + [g])
+    _write_csv(os.path.join(d, "many.csv"), cols, rows)
+    fields = {c: {"unit": "mg/L", "label_en": c.replace("_", " ").title()} for c in cols[:13]}
+    fields["class"] = {"type": "categorical", "label_en": "Class", "categories": ["1", "2", "3"]}
+    _dict(d, fields)
+    _w(os.path.join(d, "task.md"), "比较三类（class）在 13 项指标上的分布差异，识别关键指标。")
+    _case(d)
+    r = _run(tmp, "t20")
+    assert r["status"] == "success", r["status"]
+    plan = r["plan"]
+    assert plan["chart_type"] == "box_strip" and plan["figure"]["n_panels"] == 13, plan["figure"]
+    assert plan["figure"]["layout"].startswith("grid") and plan["figure"]["width_mm"] <= 180.0
+    assert len(r["stats"]["panels"]) == 13
+    svg = _svg_text(os.path.join(tmp, "t20", "output"))
+    missing = [c for c in cols[:13] if c.replace("_", " ").title() not in svg]
+    assert not missing, missing
+    assert os.path.isfile(os.path.join(tmp, "t20", "output", "stats", "effect_size_ranking.csv"))
+    assert "关键指标（按效应量排序）" in r["result"]["caption_text"]
+    assert r["verification"]["all_pass"] is True, r["verification"]["checks"]
+    return "13 指标全覆盖：4 列小多图网格（不截断全部绘制）+ 效应量排序表与图注"
+
+
+def test21_target_aware_relationship(tmp):
+    d = os.path.join(tmp, "t21", "input")
+    rng = random.Random(67)
+    cols = ["cement", "water", "age", "additive", "compressive_strength"]
+    rows = []
+    for _ in range(70):
+        ce, wa, ag, ad = rng.uniform(100, 500), rng.uniform(120, 220), rng.uniform(1, 90), rng.gauss(0, 1)
+        st = 0.08 * ce - 0.11 * wa + 0.25 * ag + 2.5 * ad + rng.gauss(0, 4) + 20
+        rows.append([f"{ce:.1f}", f"{wa:.1f}", f"{ag:.1f}", f"{ad:.3f}", f"{st:.3f}"])
+    rows[5][0] = "-999"
+    rows[9][2] = ""
+    rows.append(list(rows[1]))  # wide-table duplicate row (dropped by default)
+    _write_csv(os.path.join(d, "mix.csv"), cols, rows)
+    _dict(d, {"cement": {"unit": "kg/m3", "label_en": "Cement"},
+              "water": {"unit": "kg/m3", "label_en": "Water"},
+              "age": {"unit": "day", "label_en": "Age"},
+              "additive": {"unit": "kg/m3", "label_en": "Additive"},
+              "compressive_strength": {"unit": "MPa", "label_en": "Compressive strength"}})
+    _w(os.path.join(d, "task.md"), "分析 cement、water、age、additive 与抗压强度 compressive_strength 的关系，并识别相关性最强的因素。")
+    _case(d)
+    r = _run(tmp, "t21")
+    assert r["status"] == "success", r["status"]
+    plan = r["plan"]
+    assert plan["chart_type"] == "heatmap_corr", plan["chart_type"]
+    assert plan["variables"].get("target") == "compressive_strength"
+    assert len(plan["variables"]["y"]) == 5
+    out = os.path.join(tmp, "t21", "output")
+    assert os.path.isfile(os.path.join(out, "stats", "correlation_with_target.csv"))
+    assert "与目标变量" in r["result"]["caption_text"] and "关联排序" in r["result"]["caption_text"]
+    assert "Compressive strength" in r["result"]["caption_text"]
+    assert r["verification"]["all_pass"] is True, r["verification"]["checks"]
+    return "多预测变量 vs 目标变量：全数值相关矩阵 + 与目标 |r| 排序 CSV/图注（不任意挑两列）"
+
+
 TESTS = [
     ("t1 grouped wide box_strip", test1_grouped_wide_clean),
     ("t2 low-card numeric group + unknown unit", test2_lowcard_numeric_group_unknown_unit),
@@ -500,6 +569,8 @@ TESTS = [
     ("t17 narrow duplicates flag only", test17_narrow_table_duplicates_flag_only),
     ("t18 palette accessibility", test18_palette_accessibility_thresholds),
     ("t19 grouped scatter trend", test19_grouped_scatter_trend),
+    ("t20 13 metrics full coverage", test20_many_metrics_full_coverage),
+    ("t21 target-aware relationship", test21_target_aware_relationship),
 ]
 
 

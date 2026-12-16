@@ -336,9 +336,22 @@ def compute(work_dir: str) -> dict:
                     nmat[i, j] = int(ok.sum())
                     if ok.sum() >= 3 and np.std(data[ok, i]) > 0 and np.std(data[ok, j]) > 0:
                         mat[i, j] = float(np.corrcoef(data[ok, i], data[ok, j])[0, 1])
-            stats["panels"][pid] = {"id": pid, "variables": fields, "matrix": mat.tolist(),
-                                    "n_pairs": nmat.tolist(), "method": "pearson",
-                                    "color_range": [-1.0, 1.0]}
+            blk_h = {"id": pid, "variables": fields, "matrix": mat.tolist(),
+                     "n_pairs": nmat.tolist(), "method": "pearson", "color_range": [-1.0, 1.0]}
+            tf = var.get("target")
+            if tf in fields:
+                ti = fields.index(tf)
+                rk = []
+                for j, v in enumerate(fields):
+                    if j == ti:
+                        continue
+                    r = float(mat[ti, j])
+                    if np.isfinite(r):
+                        rk.append({"variable": v, "r": round(r, 6), "n_pair": int(nmat[ti, j])})
+                rk.sort(key=lambda d: (-abs(d["r"]), d["variable"]))
+                blk_h["target"] = tf
+                blk_h["target_correlations"] = rk
+            stats["panels"][pid] = blk_h
         elif ct == "line_series":
             xf = var["x"]
             yf = panel["variable"]

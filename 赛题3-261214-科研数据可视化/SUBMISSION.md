@@ -45,12 +45,15 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 | 独立复核 9 项：SVG 文字层（面板编号/轴标目/单位/图例/每组 n/检验 p）、统计独立重算、注释一致、行数守恒与无插补/无哨兵、导出实测、色差、契约字段、逐字节复跑 | 自证不算证；换视角重算才发现不一致 |
 | 动态契约：运行时读 `case.json.output_contract`，按语义槽落位（figures/charts、code/plot_code、caption/figure_caption、encoding/visual_encoding…），不写死字段名；`status` 诚实（success/partial/failed） | 换案例字段名不同就缺字段/交空壳 |
 | 异常处置：空表/整列缺失/无数值、样本量不足（n<2 不画 SD、n<3 跳正态检验）、类别过多、字体缺失回退并告警、导出失败逐格式登记、表头前序言/注释行、SQLite/长表/宽表/中文列名 gb18030 | 只写正例的 Skill 换个形态就崩或静默做错 |
+| 多指标全覆盖：7–16 个连续指标做分组比较时用 3/4 列紧凑小多图网格（170 mm 双栏宽、字号 ≥7 pt、长标目折两行、面板标题分行给 n 与检验），**全部指标绘制不截断**；另出 `stats/effect_size_ranking.csv` 并在图注给出效应量前 3 关键指标 | 只画前几个指标会漏掉关键差异；13 项指标硬塞 2 列会挤到不可读 |
+| 目标变量感知：关系类任务先识别因变量（列名线索 strength/target/response/… 或语境"预测/对…的影响"）；≥3 个预测变量 → 全数值相关矩阵热图 + `stats/correlation_with_target.csv` + 图注按 \|r\| 排序；1–2 个预测变量 → 散点+OLS（目标为 y） | 任意挑两个被提到的变量画散点（如把 cement 与 slag 当主关系）会答非所问 |
 
 ### 输入输出
 
 - 输入：`/input` 下 `case.json`（含 `output_contract`）、`task.md`、数据表（CSV/TSV/XLSX/SQLite/记录 JSON）、数据字典（JSON/YAML/MD）、SQLite 库。
 - 输出（`/app/output`）：`figures/fig1.{svg,png,pdf}`、`caption.md`、`encoding.json`、`chart_selection.json`、
   `stats/{summary_stats.json,summary_stats.csv,hypothesis_tests.csv,pairwise_tests.csv,correlation_matrix.csv}`、
+  `stats/{effect_size_ranking.csv,correlation_with_target.csv}`（按图型生成）、
   `data/{plot_data.csv,change_log.csv,dropped_rows.csv,missing_report.csv,duplicate_flags.csv}`、
   `code/{render_figures.py,theme.py,plot_plan.json}`、`data_prep_report.md`、`usage.md`、`figure_meta.json`、
   `verification.json`、`_contract_report.json`、`result.json`。
@@ -70,7 +73,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 （`-999` 当数值参与均值、类别不归一、只交默认 PNG 柱状图、不交代码/编码/独立图注）。
 **这不是平台分数，也不是平台正式案例结果。**
 
-| 维度（本地口径 40/25/15/10/10 + GitHub 5） | 复刻基线 | 本作品（v3） |
+| 维度（本地口径 40/25/15/10/10 + GitHub 5） | 复刻基线 | 本作品（v4） |
 |-|-:|-:|
 | 实际效果（40） | 低（只交 1 张 PNG、无代码/单位/统计） | 40.0 |
 | 使用增益（25） | 0（无对照口径记 0） | 25.0 |
@@ -82,7 +85,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 
 > 本地分只用于防退步/找缺陷；GitHub 5 分故意**不**在运行产物里伪造 `GITHUB_URL.txt` 去刷（那是提交包文件），因此本地上限 100/105。
 
-逐轮（v1→v2→v3 本地分持平 100/105，是评测器已触顶；迭代按题面自审补真实缺口，不刷本地指标）：
+逐轮（v1→v4 本地分持平 100/105，是评测器已触顶；迭代按题面自审补真实缺口，不刷本地指标）：
 
 | 轮 | 版本 | 本地总分 | 真实改动（面向网站侧评分） |
 |-|-|-:|-|
@@ -90,6 +93,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 | 1 | v1 | 100.0 | 核心流水线：7 图型、数据口径留痕、统计、渲染、图注、独立复核 9 项、动态契约；`selftest` 15/15 |
 | 2 | v2 | 100.0 | 图注去掉"星号/括号标记"的未实际声明；窄表重复保留（仅标记）写进 `uncertainty`；字典缺单位时从任务材料明确写法提取并注明来源；表头前序言/注释行跳过且保留物理行号；整列缺失字段显式记录；配色顺序优化（前 3 类仅靠颜色即过灰度/色觉障碍阈值，实测灰度 ΔE 6.57）；`selftest` 18/18 |
 | 3 | v3 | 100.0 | 图注效应量符号（η²/ε²/Cohen's d/r_rb）与措辞修正；`result.summary` 用 `p < 0.001` 可读格式；分组散点每组 OLS/统计也纳入独立重算比对；新增分组散点端到端夹具；`selftest` 19/19 |
+| 4 | v4 | 100.0 | **多指标不截断**：去掉 6 面板上限，7–16 指标用 3/4 列紧凑网格全覆盖（Wine 式 13 指标本地复刻数据实测 9/9 复核通过）；新增效应量排序表与图注前 3 关键指标；**目标变量感知**：多预测变量 vs 单一因变量改出全数值相关矩阵 + 与目标 \|r\| 排序表/图注（Concrete 式 9 变量本地复刻数据实测 9/9），1–2 预测变量仍走散点+OLS；图注重复口径按实际策略动态表述（区分去重/仅标记）；校验器兼容折行轴标目与分段文本；`selftest` 21/21 |
 
 ### 本地复刻案例的实测事实（本次运行，非平台评分）
 
@@ -97,7 +101,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 - 数据口径：原始 153 行 → 去重 4 行（字典 QC2 要求保留首次）→ 分析 149 行；缺失 `blank=6 / sentinel=4` 格逐格登记、**未插补**；类别归一 3 格逐条 `old→new+locator`；异常值 IQR 只标记不删未盖帽；
 - 统计：4 面板各自 Shapiro-Wilk+Levene 后自动选择（(b) 满足前提 → One-way ANOVA，η²=0.399；其余 Kruskal-Wallis，p<0.001，ε²=0.650/0.874/0.879），事后 Mann-Whitney U+Holm 逐对写入 CSV；图上 n 与 p 全部被独立重算核对通过；
 - 复核：`verification.json` **9/9 全过**（文件/导出规格/SVG 文字层/统计重算/注释一致/行数守恒无插补/可及性/契约字段/逐字节复跑 SVG+PNG+PDF 一致）；
-- 自测：`scripts/selftest.py` **19/19**（7 种图型 + 长表/宽表 + 中文列名 gb18030 + SQLite + 表头序言行 + 任务材料单位提取 + 动态契约改名 + 窄表重复仅标记 + 空列/常量列/小组 n=1 + 无数值字段诚实 failed + 分组散点 + 配色阈值实测）。
+- 自测：`scripts/selftest.py` **21/21**（7 种图型 + 长表/宽表 + 中文列名 gb18030 + SQLite + 表头序言行 + 任务材料单位提取 + 动态契约改名 + 窄表重复仅标记 + 空列/常量列/小组 n=1 + 无数值字段诚实 failed + 分组散点 + 13 指标全覆盖网格 + 目标变量相关热图 + 配色阈值实测）。
 
 ### 已知局限（如实写）
 
@@ -105,7 +109,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 2. 本地对照是复刻基线（非平台白板）；本地分不预测平台分，本地满分也不等于平台高评（第一期经验：本地满分平台可能 73）；
 3. 重复行口径：字典/材料明确声明时严格遵循；材料未声明时宽表（≥4 列）默认去重、窄表（≤3 列）默认仅标记，避免两种错误——把转写重复计入 n，或把真实重复观测误删。UCI Iris 自带 1 行完全重复观测，因此本地去重后 n=149 而非 150，已在图注与 `uncertainty` 写明并提供 `--keep-duplicates` 复跑切换；
 4. 组间散点/多面板下用整体相关可能受组间均值差异影响（Simpson 效应），图注已提示结合分组统计解读；不据此宣称因果；
-5. 本地案例只触发部分分支（cm 单位、box_strip 4 面板）；其余图型/输入形态/SQLite/中文列名/动态契约/失败分支由 `selftest.py` 夹具实测，不在正式案例上声明"已验证"；
+5. 本地案例只触发部分分支（cm 单位、box_strip 4 面板）；Wine 式 13 指标网格与 Concrete 式 9 变量目标相关图由本地复刻数据实测（均 9/9 复核通过），其余图型/输入形态/SQLite/中文列名/动态契约/失败分支由 `selftest.py` 21 项夹具实测，不在正式案例上声明"已验证"；
 6. 若运行环境无中文字体：会回退并写入 `warnings` 与 `status=partial`，不会静默变方块；图内标签优先用字典英文标签降低该风险。
 
 ## 复现
@@ -115,6 +119,6 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 python scripts/run_case.py --input /path/to/input --work work --out output
 # 独立复核
 python scripts/verify_figure.py --work work --out output --result output/result.json
-# 19 项夹具自测
+# 21 项夹具自测
 python scripts/selftest.py
 ```

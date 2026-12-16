@@ -15,6 +15,7 @@ import copy
 import json
 import math
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +23,7 @@ sys.path.insert(0, HERE)
 import vizlib as V  # noqa: E402
 import theme as T  # noqa: E402
 
-LETTERS = "abcdefghijkl"
+LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
 PURPOSE_KW = {
     "comparison": ["比较", "差异", "对比", "不同", "组间", "compare", "comparison", "difference",
@@ -169,6 +170,31 @@ def build_auto_plan(work_dir: str) -> dict:
     num_mentions = [m for m in mentioned if m in [p["field"] for p in usable_numeric]]
     cat_mentions = [m for m in mentioned if m in [p["field"] for p in cat]]
     dt_mentions = [m for m in mentioned if m in [p["field"] for p in dt_cols]]
+    # 目标变量（因变量）识别：显式命名线索（strength/target/response/...）或语境“预测/对…的影响”
+    TARGET_HINTS = ("compressive_strength", "strength", "target", "response", "outcome", "yield",
+                    "performance", "score", "dependent", "因变量", "目标变量")
+    target_col = None
+    target_src = ""
+    cand_t = [p for p in usable_numeric
+              if p["field"] in mentioned and any(h in p["field"].lower() for h in TARGET_HINTS)]
+    if len(cand_t) == 1:
+        target_col, target_src = cand_t[0], "name_hint+mentioned"
+    if target_col is None:
+        for p in usable_numeric:
+            fn = re.escape(p["field"])
+            if re.search(r"(预测|解释|影响|决定|驱动|因变量|目标变量)[^。；;\n]{0,14}" + fn, task_text, re.I) or \
+               re.search(fn + r"[^。；;\n]{0,8}(为|作为)?(因变量|目标变量|响应变量)", task_text, re.I):
+                target_col, target_src = p, "context_pattern"
+                break
+    predictors: list[str] = []
+    if target_col is not None:
+        predictors = [f for f in num_mentions if f != target_col["field"]]
+        if not predictors:
+            predictors = [p["field"] for p in usable_numeric if p["field"] != target_col["field"]]
+        notes.append(f"识别目标变量（因变量）：{target_col['field']}（依据：{target_src}）；"
+                     f"候选预测/关联变量 {len(predictors)} 个：{', '.join(predictors[:10])}"
+                     + ("…" if len(predictors) > 10 else ""))
+
     # 强多变量意图（相关矩阵/热图/多变量/PCA）优先于泛化的“相关/关系”关键词
     tl = (task_text or "").lower()
     strong_multi = any(k in tl for k in ("相关矩阵", "热图", "heatmap", "correlation matrix", "pca", "主成分"))
@@ -248,7 +274,20 @@ def build_auto_plan(work_dir: str) -> dict:
         notes.append(f"纯分类数据：以 {group['field']} 为分组、{second} 为构成类别绘制堆叠条形（频数/百分比）")
     elif group is not None and usable_numeric:
         purpose_eff = purpose if purpose in ("comparison", "distribution", "composition", "multivariate") else "comparison"
-        if purpose == "multivariate" and len(usable_numeric) >= 3:
+        if target_col is not None and purpose in ("relationship", "multivariate") and len(predictors) >= 3:
+            # 多预测变量 vs 单一目标变量 → 全数值相关矩阵（含目标），并在统计/图注排序与目标的相关
+            chart_type = "heatmap_corr"
+            x_field = None
+            y_fields = [p["field"] for p in usable_numeric]
+            purpose_eff = "multivariate"
+            notes.append("关系建模：预测变量较多 → 用全数值相关矩阵热图总览（含目标变量），再由统计表/图注给出与目标的 |r| 排序，不任意挑两个变量")
+        elif target_col is not None and purpose in ("relationship", "multivariate") and len(predictors) <= 2 and predictors:
+            chart_type = "scatter_trend"
+            x_field = predictors[0]
+            y_fields = [target_col["field"]]
+            purpose_eff = "relationship"
+            notes.append(f"关系建模：x={predictors[0]}，y={target_col['field']}（目标变量）")
+        elif purpose == "multivariate" and len(usable_numeric) >= 3:
             chart_type = "heatmap_corr"
             x_field = None
             y_fields = [p["field"] for p in usable_numeric]
@@ -278,9 +317,12 @@ def build_auto_plan(work_dir: str) -> dict:
             else:
                 chart_type = "box_strip"
                 x_field = group["field"]
-                if len(chosen_nums) > 6:
-                    notes.append(f"候选指标 {len(chosen_nums)} 个，面板上限 6：仅绘制前 6 个（{', '.join(chosen_nums[:6])}）")
-                    chosen_nums = chosen_nums[:6]
+                if len(chosen_nums) > 16:
+                    extra = chosen_nums[16:]
+                    notes.append(f"候选指标 {len(chosen_nums)} 个，单图最多 16 面板：已绘制前 16 个；"
+                                 f"余下 {len(extra)} 个（{', '.join(extra)}）统计量完整保留在 stats/summary_stats.csv 与 hypothesis_tests.csv，"
+                                 "未静默丢弃")
+                    chosen_nums = chosen_nums[:16]
                 y_fields = chosen_nums
                 purpose_eff = "comparison" if purpose in ("comparison", "auto") else purpose
     else:
@@ -290,6 +332,19 @@ def build_auto_plan(work_dir: str) -> dict:
             x_field = (dt_mentions or [dt_cols[0]["field"]])[0]
             y_fields = [(num_mentions or [usable_numeric[0]["field"]])[0]]
             purpose_eff = "trend"
+        elif target_col is not None and purpose in ("relationship", "multivariate", "auto") and len(predictors) >= 3:
+            chart_type = "heatmap_corr"
+            x_field = None
+            y_fields = [p["field"] for p in usable_numeric]
+            purpose_eff = "multivariate"
+            notes.append("关系建模：多预测变量与单一目标变量 → 全数值相关矩阵热图（含目标）；"
+                         "与目标的 |r| 排序写入图注并另存 stats/correlation_with_target.csv")
+        elif target_col is not None and purpose in ("relationship", "multivariate", "auto") and predictors:
+            chart_type = "scatter_trend"
+            x_field = predictors[0]
+            y_fields = [target_col["field"]]
+            purpose_eff = "relationship"
+            notes.append(f"关系建模：x={predictors[0]}，y={target_col['field']}（目标变量）")
         elif purpose == "multivariate" and len(usable_numeric) >= 3:
             chart_type = "heatmap_corr"
             x_field = None
@@ -391,10 +446,21 @@ def build_auto_plan(work_dir: str) -> dict:
         layout, width_mm, height_mm = "1x3", T.DOUBLE_COL_MM, 72.0
     elif n_panels <= 4:
         layout, width_mm, height_mm = "2x2", T.DOUBLE_COL_MM, 132.0
-    else:
+    elif n_panels <= 6:
         layout, width_mm, height_mm = "2x3", T.DOUBLE_COL_MM, 190.0
+    else:
+        # 多指标（如 Wine 13 项化学指标）：紧凑小多图网格覆盖全部指标，不截断
+        gcols = 3 if n_panels <= 9 else 4
+        grows = int(math.ceil(n_panels / gcols))
+        layout, width_mm = f"grid{gcols}", T.DOUBLE_COL_MM
+        height_mm = round(24.0 + grows * 50.0, 1)
+        notes.append(f"{n_panels} 个指标采用 {grows}×{gcols} 小多图网格（全部指标均绘制，画布 "
+                     f"{width_mm:.0f}×{height_mm:.0f} mm，最小字号 ≥7 pt）")
     if chart_type in ("heatmap_corr",):
-        layout, width_mm, height_mm = "single", max(T.SINGLE_COL_MM, 120.0), 108.0
+        nvar = len(y_fields)
+        layout = "single"
+        width_mm = max(T.SINGLE_COL_MM, 140.0 if nvar > 6 else 120.0)
+        height_mm = 120.0 if nvar > 6 else 108.0
     if chart_type == "bar_error" and orientation == "h":
         layout = "single_h"
         width_mm = T.SINGLE_COL_MM
@@ -482,6 +548,7 @@ def build_auto_plan(work_dir: str) -> dict:
             "y": y_fields,
             "group": group["field"] if group else None,
             "facet": long_facet["field"] if long_facet else None,
+            "target": (target_col["field"] if (target_col is not None and chart_type in ("heatmap_corr", "scatter_trend")) else None),
             "panels": panel_defs,
         },
         "labels": {

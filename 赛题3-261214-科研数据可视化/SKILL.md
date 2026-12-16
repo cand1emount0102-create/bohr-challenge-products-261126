@@ -93,7 +93,7 @@ python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 
 ### Step 5 自测（交付前）
 ```bash
-python "$SKILL_DIR/scripts/selftest.py"     # 19 项端到端夹具（各图型/输入形态/异常分支）
+python "$SKILL_DIR/scripts/selftest.py"     # 21 项端到端夹具（各图型/输入形态/异常分支）
 ```
 
 ## 4. 脚本
@@ -110,7 +110,7 @@ python "$SKILL_DIR/scripts/selftest.py"     # 19 项端到端夹具（各图型/
 | `align_contract.py` | 按契约语义槽落位 result.json（`contract_adapter` 发现契约） | 补默认值字段如实记 `defaulted_by_type` 并 `partial` |
 | `run_case.py` | 端到端编排（推荐入口） | 任一步失败写诚实 `failed` result.json |
 | `theme.py` | 配色/字体/字号/线宽/可及性实测（可被其他脚本复用） | 无可用字体 → 回退 DejaVu Sans 并告警 |
-| `selftest.py` | 19 项端到端自测 | 任一失败退出码 1 |
+| `selftest.py` | 21 项端到端自测 | 任一失败退出码 1 |
 | `contract_adapter.py` | 契约发现/归一化（被 `align_contract` 复用） | 找不到契约 → 只写通用字段并注明 |
 
 ## 5. 异常处理（逐条给处置，不许沉默）
@@ -126,6 +126,8 @@ python "$SKILL_DIR/scripts/selftest.py"     # 19 项端到端夹具（各图型/
 | 字体缺失（无中文字体） | 按 Microsoft YaHei → SimHei → Noto Sans SC → DejaVu Sans 回退；`warnings` 记录并 `partial`，可用字典英文标签避免方块 |
 | 导出失败 / 权限不足 | 逐格式 try/except：成功格式入 `artifacts`，失败格式入 `uncertainty` 并 `partial`；不写未实测的导出声明 |
 | 宽表 / 长表 / 中文列名 / 编码 / 缺失列 | 宽表多指标自动分面；长表（1 数值 + 分组列 + 指标列）自动按指标分面；中文列名保留并选 CJK 字体；编码自动尝试 utf-8-sig/utf-8/gb18030/latin-1 |
+| 指标很多（7–16 个连续指标做分组比较） | 紧凑小多图网格（3/4 列）**全部绘制不截断**，字号保持 ≥7 pt、长轴标目折两行、面板标题分行给 n 与检验；另输出 `stats/effect_size_ranking.csv` 并在图注给出效应量前 3 关键指标；>16 个时前 16 入图、其余全量保留在统计表并在 `notes` 列明 |
+| 多预测变量 vs 单一目标变量（如各成分与强度关系） | 先识别目标变量（列名线索 strength/target/response/… 或语境“预测/对…的影响”）；≥3 个预测变量 → 全数值相关矩阵热图 + `stats/correlation_with_target.csv` + 图注按 \|r\| 排序（绝不任意挑两列）；仅 1–2 个预测变量 → 散点+OLS 拟合与 95% 置信带 |
 | 重复行 | 按数据字典/材料 QC 规则；未声明时宽表（≥4 列）默认保留首次去重、窄表（≤3 列）默认仅标记（防误删真实重复观测），均在 `uncertainty` 写明并可用 `--keep-duplicates` 切换 |
 | 类型混杂 / 全常量列 | 非数值混入按缺失登记；常量列不参与比较图并在 notes 说明 |
 | SQLite 输入 | 只读连接，按任务点名表或最大有效表选表；NULL 记 blank 缺失；行定位为 `table::rowN` |
@@ -142,7 +144,7 @@ python "$SKILL_DIR/scripts/selftest.py"     # 19 项端到端夹具（各图型/
 - [ ] `chart_selection.json` 有推荐理由与被拒图型原因（为什么不推荐饼图/双轴/截断柱…）
 - [ ] 缺失未插补、无哨兵残留；改动逐格在 `data/change_log.csv`；重复/删除行有 locator
 - [ ] 图上数字与 `stats/summary_stats.csv` 一致（`verify_figure.py` 独立重算通过）
-- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 19/19；提交包里没有任何二进制文件（png/pdf/zip 等）
+- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 21/21；提交包里没有任何二进制文件（png/pdf/zip 等）
 
 ## 7. 最小调用示例（示意，非正式案例结果）
 
