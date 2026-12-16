@@ -31,7 +31,7 @@ from decimal import Decimal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cleanlib import (classify_cell, fmt_number, looks_like_datetime,  # noqa: E402
                       normalize_datetime, read_table, robust_stats, sha256, strip_text,
-                      unit_convert, unit_key, write_csv, write_json, write_text)
+                      unit_convert, unit_key, unit_known, write_csv, write_json, write_text)
 from profile_table import (collect_bounds, collect_tokens, collect_units,  # noqa: E402
                           field_roles, load_struct_maybe, primary_key_of)
 
@@ -69,6 +69,11 @@ def resolve_field_meta(header, units, bounds, tokens, rows, sample=200, roles=No
     meta = {}
     for j, name in enumerate(header):
         unit, u_src = lookup(units, name)
+        if not unit:
+            # 字典没写单位时，从表头括号里兜底提取（只认已登记的可换算法单位，不猜）
+            hm = re.search(r"[\(\[（【]([^\)\]）】]{1,24})[\)\]）】]", str(name))
+            if hm and unit_known(hm.group(1)):
+                unit, u_src = hm.group(1).strip(), "header"
         b, b_src = lookup({k: v for k, v in bounds.items()}, name)
         vals = 0
         nonblank = 0
@@ -86,7 +91,7 @@ def resolve_field_meta(header, units, bounds, tokens, rows, sample=200, roles=No
                 vals += 1
         meta[name] = {"unit": unit, "bounds": b,
                       "unit_source": u_src, "bounds_source": b_src,
-                      "role": roles.get(name),
+                      "role": lookup(roles, name)[0],
                       "numeric": nonblank > 0 and vals / nonblank >= 0.5,
                       "parse_rate": round(vals / nonblank, 4) if nonblank else 0.0,
                       "datetime_like": nonblank > 0 and date_vals / nonblank >= 0.8}
@@ -317,7 +322,7 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                                         "ISO 8601（保留原时间与时区；未假设时区）")
                             date_records["converted"].append(
                                 {"row_id": i + 1, "field": name, "old": raw, "new": iso,
-                                 "has_time": "T" in iso, "has_tz": bool(re.search(r"[+-]\\d{2}:\\d{2}$", iso)),
+                                 "has_time": "T" in iso, "has_tz": bool(re.search(r"[+-]\d{2}:\d{2}$", iso)),
                                  "locator": loc})
                     else:
                         # 有歧义（日/月顺序）或非法日期：保留原文，只做空白归一，并登记拒因
@@ -342,63 +347,61 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                 decimals = info.get("decimals")
                 value = dec
                 rid, action, note = "R06", "canonicalize_number", ""
-                skip_numeric_checks = False
+                unit_unresolved = False
                 if src_unit:
                     if not target_unit:
-                        # 字典未声明目标单位：不猜，保留原值（含单位后缀）并登记拒绝
+                        # 字典未声明目标单位：不猜；数值留在清洗表（下游可用），单位换算未做并登记
                         unit_records["refused"].append(
                             {"row_id": i + 1, "field": name, "src_unit": src_unit,
                              "dst_unit": None, "reason": "target_unit_unknown",
-                             "value": raw, "locator": loc})
-                        new = raw.strip()
-                        if new != raw:
-                            _log_change(i, name, raw, new, "R02", "normalize_text", loc,
-                                        "目标单位未声明：仅去空白，原值与单位保留")
-                        new_row.append(new)
-                        continue
-                    if unit_key(src_unit) != unit_key(target_unit):
+                             "value": raw, "kept_numeric": fmt_number(dec, decimals),
+                             "locator": loc})
+                        unit_unresolved = True
+                        rid, action = "R07", "strip_unit_unconverted"
+                        note = f"目标单位未声明：未换算，去除后缀 {src_unit} 仅保留数值（原值与单位已登记）"
+                    elif unit_key(src_unit) != unit_key(target_unit):
                         conv, rec = unit_convert(dec, src_unit, target_unit, decimals)
                         if conv is None:
+                            reason = rec.get("reason") or rec.get("status")
                             unit_records["refused"].append(
                                 {"row_id": i + 1, "field": name, "src_unit": src_unit,
-                                 "dst_unit": target_unit, "reason": rec.get("reason") or rec.get("status"),
-                                 "value": raw, "locator": loc})
-                            new = raw.strip()
-                            if new != raw:
-                                _log_change(i, name, raw, new, "R02", "normalize_text", loc,
-                                            "单位无法换算：保留原值与单位后缀")
-                            new_row.append(new)
-                            continue
-                        back = conv * Decimal(rec["inverse"])
-                        err = abs(back - dec)
-                        unit_records["roundtrip"]["checked"] += 1
-                        unit_records["roundtrip"]["max_abs_error"] = max(
-                            unit_records["roundtrip"]["max_abs_error"], float(err))
-                        if err <= (Decimal("1e-9") * max(Decimal(1), abs(dec))):
-                            unit_records["roundtrip"]["passed"] += 1
-                        unit_records["conversions"].append(
-                            {"row_id": i + 1, "field": name, "src_unit": rec["src"],
-                             "dst_unit": rec["dst"], "factor": rec["factor"],
-                             "inverse": rec["inverse"], "old": fmt_number(dec, decimals),
-                             "new": fmt_number(conv, decimals)})
-                        value, rid, action = conv, "R07", "convert_unit"
-                        note = f"{rec['src']}→{rec['dst']}（系数 {rec['factor']}，可逆）"
+                                 "dst_unit": target_unit, "reason": reason,
+                                 "value": raw, "kept_numeric": fmt_number(dec, decimals),
+                                 "locator": loc})
+                            unit_unresolved = True
+                            rid, action = "R07", "strip_unit_unconverted"
+                            note = (f"单位 {src_unit}→{target_unit} 未换算（{reason}）："
+                                    f"去除后缀保留原数值，单位信息已登记")
+                        else:
+                            back = conv * Decimal(rec["inverse"])
+                            err = abs(back - dec)
+                            unit_records["roundtrip"]["checked"] += 1
+                            unit_records["roundtrip"]["max_abs_error"] = max(
+                                unit_records["roundtrip"]["max_abs_error"], float(err))
+                            if err <= (Decimal("1e-9") * max(Decimal(1), abs(dec))):
+                                unit_records["roundtrip"]["passed"] += 1
+                            unit_records["conversions"].append(
+                                {"row_id": i + 1, "field": name, "src_unit": rec["src"],
+                                 "dst_unit": rec["dst"], "dimension": rec.get("dimension"),
+                                 "factor": rec["factor"], "inverse": rec["inverse"],
+                                 "old": fmt_number(dec, decimals),
+                                 "new": fmt_number(conv, decimals)})
+                            value, rid, action = conv, "R07", "convert_unit"
+                            note = f"{rec['src']}→{rec['dst']}（系数 {rec['factor']}，可逆）"
                     else:
                         note = f"去除单位后缀 {src_unit}（与字典声明一致）"
                 new = fmt_number(value, decimals)
                 if new != raw:
                     _log_change(i, name, raw, new, rid, action, loc,
                                 note or "写法归一（保留小数位）")
-                if skip_numeric_checks:
-                    new_row.append(new)
-                    continue
                 if st == "true_zero":
                     # 真值 0 数量按字段计数即可（逐行落盘会把正常观测淹掉）；明细在 clean 表中可查
                     zero_counts[name] = zero_counts.get(name, 0) + 1
-                # R08 / R09 只标记（ID/分类角色不参与数值异常诊断）
+                # R08 / R09 只标记（ID/分类角色不参与数值异常诊断；单位未换算的单元格也不按目标量纲判界）
                 num = float(value) if value is not None else None
                 role_low = str(fmeta.get("role") or "").casefold()
-                if num is not None and role_low not in ("id", "identifier", "key", "primary_key", "sample_id"):
+                if (num is not None and not unit_unresolved
+                        and role_low not in ("id", "identifier", "key", "primary_key", "sample_id")):
                     b = fmeta.get("bounds")
                     if b and (num < b[0] or num > b[1]):
                         outliers.append({"row_id": i + 1, "field": name, "value": new,

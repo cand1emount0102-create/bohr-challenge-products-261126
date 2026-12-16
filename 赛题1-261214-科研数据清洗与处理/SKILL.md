@@ -25,10 +25,17 @@ description: 科研汇总表清洗与审核技能（数据字典 + 指标单位/
    字段名可能叫 `changes` 也可能叫 `transform_log` —— **不要写死字段名**，用脚本按语义落位。
 3. 运行产物写 `/app/output`，中间件写 `/app/work`。提交包只收文本，图/PDF 留在 output 即可。
 4. 预算：64 次模型请求 / 900 秒 / 单次响应 16384 tokens。**一条命令跑完**比逐步试错省预算。
-5. 脚本位于**本 SKILL.md 同目录的 `scripts/`**。若当前目录不是 Skill 目录（常见于 `/skills/weekly-skill`），
-   先定位本文件所在目录，统一用绝对路径调用，例如
-   `SKILL_DIR="<SKILL.md 所在目录>"` → `python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output`。
-   不要假设 `scripts/` 就在当前工作目录。
+5. **脚本位置与调用（照抄即可）**：脚本在**本 SKILL.md 同目录的 `scripts/`**；平台把本 Skill
+   安装在 `/skills/weekly-skill`。在评测容器里直接执行固定路径（最稳，不依赖当前目录）：
+   ```bash
+   python /skills/weekly-skill/scripts/run_case.py --input /input --work /app/work --out /app/output
+   ```
+   若该路径在本机不存在，先定位本文件所在目录再调用：
+   ```bash
+   SKILL_DIR="$(dirname "$(find / -maxdepth 4 -name SKILL.md 2>/dev/null | head -1)")"
+   python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
+   ```
+   不要假设 `scripts/` 就在当前工作目录，也不要把 `<...>` 占位符原样运行。
 
 ## 2. 硬规则（违反即扣分；编号供自查引用）
 
@@ -37,8 +44,10 @@ description: 科研汇总表清洗与审核技能（数据字典 + 指标单位/
 - **H2 缺失四态分列**：`未检测(ND)` / `低于检出限(<LOD)` / `录入缺失(blank)` / `真值0`
   是四种状态；`真值0` 是有效观测，不得当缺失。
 - **H3 每条改动可回查**：任何被改/被删的单元格或行，都要有 `原值 → 新值 + rule_id + 源文件行号`。
-- **H4 单位可逆**：换算必须留 `factor / inverse` 映射并做回滚校验；系数未登记**或目标单位未声明**就**拒绝换算**，
-  保留原值（含单位后缀）并登记，不许"看起来差不多"地换，也不许静默去掉单位后缀。
+- **H4 单位可逆**：同量纲单位双向换算（质量浓度/质量分数/时间/压力/长度/体积/质量等），
+  留 `factor / inverse` 映射并做回滚校验；系数未登记、跨量纲**或目标单位未声明**就**拒绝换算**：
+  清洗表**保留数值、去掉后缀**（保证数值列能直接进统计），原值与单位登记进 `unit_mapping.json#refused`
+  与 `change_log.csv`，并在 `uncertainty` 说明——不许"看起来差不多"地换，也不许静默丢单位信息。
 - **H5 报告与表同源**：质量报告的每个数字都由落盘后的清洗表重算得出，不允许另算一套。
 - **H6 不静默丢行**：删除必须是"完全重复整行"或工单明确授权；删除条数、保留依据、
   被删行 locator 全部登记。近似重复与主键冲突**只标记不合并**（见 `approx_duplicates.csv` /
@@ -52,7 +61,7 @@ description: 科研汇总表清洗与审核技能（数据字典 + 指标单位/
 
 ### Step 1 读契约 + 发现输入（必须先做）
 ```bash
-python scripts/discover_inputs.py --input /input --work work
+python "$SKILL_DIR/scripts/discover_inputs.py" --input /input --work work
 ```
 - 按**内容**认文件角色（table / dictionary / metric_rules / workorder / case / task / database），
   不依赖文件名；置信度 < 0.4 的文件要人工确认，判错用 `--set table=<文件名>` 覆盖。
@@ -63,26 +72,29 @@ python scripts/discover_inputs.py --input /input --work work
 
 ### Step 2 字段盘点（先看清再动手）
 ```bash
-python scripts/profile_table.py --table <表> --dictionary <字典> --metric-rules <规则> --work work
+python "$SKILL_DIR/scripts/profile_table.py" --table <表> --dictionary <字典> --metric-rules <规则> --work work
 ```
 得到每字段：行数、四态计数、缺失率、写法变体、小数位数分布、越界数、重复组、物理范围、
-日期列标记、主键声明。字典/指标规则支持 JSON 与 YAML（无 PyYAML 时内置解析器兜底）。
+日期列标记、主键声明。字典/指标规则支持 JSON 与 YAML（无 PyYAML 时内置解析器兜底），
+字段名按大小写/下划线/空格归一匹配；指标规则兼容 `metrics` 为映射或列表；字典没写单位时
+会从表头括号（如 `conc (mg/L)`）兜底提取已登记单位（不猜）。
 
 ### Step 3 清洗（规则外置 + 逐格留痕）
 ```bash
-python scripts/clean_pipeline.py --table <表> --dictionary <字典> \
+python "$SKILL_DIR/scripts/clean_pipeline.py" --table <表> --dictionary <字典> \
     --metric-rules <规则> --workorder <工单> --work work --out output
 ```
 产出 `clean_table.csv`、`change_log.csv`、`dropped_rows.csv`、`duplicate_flags.csv`、
 `approx_duplicates.csv`、`primary_key_conflicts.csv`、`missing_states.csv`、`outlier_flags.csv`、
 `rules.yaml`（R01–R13，含 condition/action/rationale/clause）、`unit_mapping.json`、
 `row_index_map.csv`、`work/row_accounting.json`、`work/parsed_inputs.json`。
+- R07 单位：同量纲双向换算并回滚校验；拒绝时保留数值、去后缀并登记原件（见 H4）。
 - R12 日期/时间：无歧义格式归一为 ISO 8601（保留原时区、不假设时区）；日/月顺序有歧义则保留原文并登记拒绝。
 - R13 近似重复/主键冲突：归一化后相同或主键重复但字段不同，只标记不删不合并。
 
 ### Step 4 字段级质量报告（数字从落盘表重算，含工单逐项核对）
 ```bash
-python scripts/quality_report.py --work work --out output --case /input/case.json
+python "$SKILL_DIR/scripts/quality_report.py" --work work --out output --case /input/case.json
 ```
 报告含：输入哈希、字段级问题清单、四态分布、处理动作与影响范围、重复记录与主键冲突、
 单位/日期格式转换、**工单逐项核对（5b）**、**下游交接（5c）**、一致性自检、未解决项、复现命令。
@@ -92,14 +104,14 @@ python scripts/quality_report.py --work work --out output --case /input/case.jso
 
 ### Step 5 独立复核（换个视角再算一遍）
 ```bash
-python scripts/verify_cleaning.py --out output --source <表>
+python "$SKILL_DIR/scripts/verify_cleaning.py" --out output --source <表>
 ```
 不复用上一步结论：哨兵残留、重复残留、行数守恒、**逐条 locator 按源文件物理行号回查原值**、
 报告数字一致、单位可逆、无插补。任一项不过 → `status=partial`，不许声称完成。
 
 ### Step 6 契约落位 + 交付
 ```bash
-python scripts/align_contract.py --case /input/case.json --values work/values.json \
+python "$SKILL_DIR/scripts/align_contract.py" --case /input/case.json --values work/values.json \
     --out output/result.json
 ```
 按字段**语义**落位（`transform_log`/`changes` 同槽；统计/图表/代码清单/主键冲突等也有对应槽），
@@ -109,13 +121,13 @@ python scripts/align_contract.py --case /input/case.json --values work/values.js
 
 ### Step 2b 输入是 SQLite 时
 ```bash
-python scripts/sqlite_source.py --db /input/lab.sqlite --work work   # 只读导出，NULL→空
+python "$SKILL_DIR/scripts/sqlite_source.py" --db /input/lab.sqlite --work work   # 只读导出，NULL→空
 ```
 `run_case.py` 在找不到 CSV 但发现 `.sqlite/.db` 时会自动走这一步（可用 `--set table=` 覆盖选表）。
 
 ### 一步到位（推荐）
 ```bash
-python scripts/run_case.py --input /input --work work --out output
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
 ```
 串完 Step 1–6，并额外跑**第二遍**做确定性对比（关键产物逐字节比对），结果写进
 `verification.json` 与 `result.json` 的 `determinism` 字段。表为空（仅表头）时直接写
@@ -138,7 +150,7 @@ python "$SKILL_DIR/scripts/selftest.py"                                         
 | `verify_cleaning.py` | 独立复核（外部审计视角） | 退出码 1，明细入 `verification.json` |
 | `workorder.py` | 工单逐项核对（条目→类别→规则→证据→状态） | 工单缺失 → 列入不确定项 |
 | `sqlite_source.py` | 从 SQLite 只读导出表（NULL→空，原样保留） | 库损坏/无表 → 如实报错 |
-| `selftest.py` | 10 个反面/边界夹具自测（单位/去重/编码/表头/空表/近似重复与主键/单位拒绝/日期/说明行空行/YAML 兜底） | 任一项失败 → 退出码 1 |
+| `selftest.py` | 13 个反面/边界夹具自测（单位/去重/编码/表头/空表/近似重复与主键/单位拒绝/日期/说明行空行/YAML 兜底/双向换算/输入发现/表头单位兜底） | 任一项失败 → 退出码 1 |
 | `align_contract.py` | 按契约语义组装 result.json | 字段无法解析 → 记 `unresolved` |
 | `run_case.py` | 端到端 + 确定性对比 | 无表 → `status=failed` 且不产出假表 |
 | `contract_adapter.py` | 契约发现/归一化（被 align 复用） | 找不到契约 → 只写通用字段并注明 |
@@ -152,7 +164,7 @@ python "$SKILL_DIR/scripts/selftest.py"                                         
 | 编码乱码 | 逐编码试读（utf-8-sig/utf-8/gb18030/cp1252/latin-1），报实际编码与替换字符数 |
 | 表头重复/错位 | 报出重复列名，按位置重命名，记入变更日志 |
 | 主键冲突 | 只在完全重复整行时删除并留 locator；近似重复只标记 |
-| 单位不明 | 拒绝换算，保留原值，记 `unit_refused` |
+| 单位不明 / 目标单位未声明 | 拒绝换算；清洗表保留数值、去后缀，原值与单位记 `unit_refused` + `change_log`（不静默改尺度） |
 | 文件损坏 / 权限不足 | 如实报错 + `status=partial`，说明读到哪一步、缺什么 |
 | 依赖缺失（pandas/yaml） | YAML 用内置解析器兜底；缺 pandas 读 xlsx 时如实报 `tool_missing` 并建议降级 CSV |
 | 标题/说明行在表头前 | 识别跳过（原文入 manifest/snapshot），locator 仍用源文件物理行号 |
@@ -167,18 +179,18 @@ python "$SKILL_DIR/scripts/selftest.py"                                         
 - [ ] `dropped_rows.csv` 每行有 `kept_row_id` + `locator`，行数守恒 `raw = kept + dropped`
 - [ ] 质量报告里的原始/保留/删除数与表重算一致（`verification.json` 全 pass）
 - [ ] 缺失四态都有计数；没有对缺失值做任何插补
-- [ ] 单位换算有 `factor/inverse` 且回滚通过；未登记的一律保留原值
+- [ ] 单位换算有 `factor/inverse` 且回滚通过；未登记/未声明目标单位的不换算、保留数值并登记原件
 - [ ] `uncertainty` 非空当且仅当确有未决项
 - [ ] 工单条目逐项有状态，`unmapped` 已写进 `uncertainty`
 - [ ] 近似重复/主键冲突只标记未合并；日期歧义已保留原文并登记拒绝
-- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 10/10 通过
+- [ ] `python /skills/weekly-skill/scripts/selftest.py`（或 `"$SKILL_DIR/scripts/selftest.py"`）13/13 通过
 - [ ] 提交包里没有任何二进制文件（pdf/docx/pptx/png…）
 
 ## 7. 最小调用示例（示意，非正式案例结果）
 
 ```bash
-python scripts/run_case.py --input /input --work work --out output
-python scripts/verify_cleaning.py --out output --source /input/Table_3_transcribed.csv
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
+python "$SKILL_DIR/scripts/verify_cleaning.py" --out output --source /input/Table_3_transcribed.csv
 ```
 
 示意输出（**示例，不是本次或平台的得分**）：

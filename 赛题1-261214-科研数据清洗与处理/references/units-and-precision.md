@@ -16,9 +16,13 @@
 new = old × factor      old' = new × inverse      inverse = 1 / factor
 ```
 
-- 系数未登记，或**目标单位未在字典声明** → **拒绝换算**，保留原值（含单位后缀，不静默去后缀），
-  登记 `unit_refused`（附 `src_unit/dst_unit/reason`）。
-- 跨量纲（如 `%` ↔ `mg/L`）没有密度/摩尔质量就无法换算 → 一律拒绝，不猜。
+- 同量纲内**任意两单位双向换算**（由各单位的基准系数相除得到 factor，自动覆盖反方向）：
+  `mg/L ↔ µg/mL ↔ µg/L ↔ ng/mL ↔ mg/m³ ↔ µg/m³`、`g/L ↔ mg/L`、`kg/m³ ↔ mg/L`、`h ↔ day` 等。
+- 系数未登记、跨量纲（如 `%` ↔ `mg/L`，缺密度/摩尔质量），或**目标单位未在字典声明** → **拒绝换算**：
+  清洗表**保留数值、去掉单位后缀**（保证数值列能直接进下游统计），原值与原因逐条登记在
+  `unit_mapping.json#refused` 与 `change_log.csv`（`action=strip_unit_unconverted`），并在
+  `uncertainty` 中写明"未换算、未静默改尺度"。不猜测、不按"差不多"的系数硬换。
+- 表头括号里的单位（如 `conc (mg/L)`）在字典未声明该字段单位时作为目标单位兜底，但只认已登记的单位写法。
 - 精度：保留源小数位（`Decimal` 承载），换算后按源小数位量化；不做"看起来更整齐"的四舍五入。
 - 输出：`unit_mapping.json`
 
@@ -29,16 +33,18 @@ new = old × factor      old' = new × inverse      inverse = 1 / factor
  "refused": []}
 ```
 
-## 3. 已登记的系数（摘录，见 `cleanlib.UNIT_FACTORS`）
+## 3. 量纲与基准单位（见 `cleanlib._UNIT_SPECS`；同量纲自动双向换算）
 
-| 源 → 目标 | 系数 | 备注 |
-|-|-|-|
-| `µg/mL` → `mg/L` | 1 | 1 µg/mL = 1 mg/L |
-| `ng/mL` → `mg/L` | 0.001 | |
-| `g/L` → `mg/L` | 1000 | |
-| `kg/m3` → `mg/L` | 1000 | 1 kg/m³ = 1 g/L = 1000 mg/L（**易错，注意别写成 1**） |
-| `kPa` → `MPa` | 0.001 | |
-| `h` → `day` | 1/24 | 时间单位不要用整数除 |
+| 量纲 | 基准 | 已登记单位（示例） | 备注 |
+|-|-|-|-|
+| 质量浓度 | mg/L | g/L、mg/L、µg/L、ng/L、mg/mL、µg/mL、ng/mL、mg/m³、µg/m³、g/m³、kg/m³、mg/dL | `1 µg/mL = 1 mg/L`；`1 kg/m³ = 1000 mg/L`（**易错，注意别写成 1**） |
+| 质量分数 | mg/kg | g/kg、mg/kg、µg/kg、ng/kg、mg/g、µg/g | ppm/ppb 按文献约定同时登记在质量浓度/质量分数下 |
+| 比例 | 1 | %、‰、ppm、ppb | |
+| 时间 | day | s、min、h、day、week | `h → day = 1/24`，用精确分数计算 |
+| 压力/应力 | Pa | Pa、kPa、MPa、GPa、bar、atm、mmHg | `N/mm² = MPa` |
+| 长度 / 体积 / 质量 / 能量 / 面积 | m / L / g / J / m² | mm、cm、m、km；mL、L、m³；µg、mg、g、kg；J、kJ、kJ… | 同量纲任意方向 |
+
+换算记录示例（`unit_mapping.json`）：
 
 > 反例警戒：把 `kg/m³` 当 `g/L`（系数 1）会让结果差 1000 倍，且表面数字"很正常"。
 > 所以系数表必须显式登记 + 回滚校验，不能靠记忆。
@@ -60,4 +66,4 @@ new = old × factor      old' = new × inverse      inverse = 1 / factor
 1. `roundtrip.checked == roundtrip.passed`；
 2. 每条 `factor × inverse ≈ 1`（容差 1e-9）；
 3. 换算后不出现科学计数法（`1.2e3` → `1200`）；
-4. 未换算的单元格保持原值并在 `refused`/`uncertainty` 中留痕。
+4. 未换算的单元格：清洗表保留数值（去后缀），原值/单位/原因在 `refused`、`change_log`、`uncertainty` 中留痕。

@@ -19,6 +19,7 @@ import os
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation, getcontext
+from fractions import Fraction
 from statistics import median
 
 getcontext().prec = 28
@@ -59,13 +60,27 @@ def probe_encoding(path: str) -> dict:
 
 
 def _guess_delim(sample: str, default: str = ",") -> str:
-    """在若干候选行上看哪个分隔符能切出稳定的多列（支持标题/说明行在前的情形）。"""
+    """在若干候选行上看哪个分隔符能切出稳定的多列。
+
+    评分维度：出现该分隔符的行数 > 列数一致度（众数出现次数）> 众数列数 > 总出现次数；
+    这样标题/说明行里偶尔出现别的标点不会盖过数据行真正使用的分隔符。"""
     lines = [ln for ln in sample.splitlines() if ln.strip()][:12]
     if not lines:
         return default
-    counts = {d: max(ln.count(d) for ln in lines) for d in DELIMS}
-    best = max(counts, key=counts.get)
-    return best if counts[best] > 0 else default
+    best, best_key = default, (0, 0, 0, 0)
+    for d in DELIMS:
+        cnts = [ln.count(d) for ln in lines]
+        pos = [c for c in cnts if c > 0]
+        if not pos:
+            continue
+        freq = {}
+        for c in pos:
+            freq[c] = freq.get(c, 0) + 1
+        mode_cnt, mode_freq = max(freq.items(), key=lambda kv: (kv[1], kv[0]))
+        key = (len(pos), mode_freq, mode_cnt, sum(pos))
+        if key > best_key:
+            best, best_key = d, key
+    return best
 
 
 def _nonempty(row) -> int:
@@ -244,7 +259,9 @@ PLAIN_NUM = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$")
 SCI_NUM = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)[eE][-+]?\d+$")
 THOUSANDS = re.compile(r"^[-+]?\d{1,3}(?:[,， ]\d{3})+(?:\.\d+)?$")
 DEC_COMMA = re.compile(r"^[-+]?\d+,\d+$")
-NUM_UNIT = re.compile(r"^(?P<num>[-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(?P<unit>[A-Za-zµμ°%][\w/·\-\^³².]{0,14})$")
+NUM_UNIT = re.compile(
+    r"^(?P<num>[-+]?(?:\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][-+]?\d+)?)\s*"
+    r"(?P<unit>[A-Za-zµμ°%‰][\w/·\-\^³²⁰¹⁻⁺. ]{0,20})$")
 
 
 def parse_number(raw: str):
@@ -364,67 +381,187 @@ def robust_z(x: float, st: dict) -> float | None:
 
 # ---------------------------------------------------------------- 单位换算
 
-# 只登记"同一个量纲内、系数确定"的换算；跨量纲一律拒绝（避免静默错算）
-UNIT_FACTORS = {
-    # 质量浓度 → mg/L
-    ("mg/L", "mg/L"): Decimal(1),
-    ("µg/mL", "mg/L"): Decimal(1),      # 1 µg/mL = 1 mg/L
-    ("μg/mL", "mg/L"): Decimal(1),
-    ("ug/mL", "mg/L"): Decimal(1),
-    ("ng/mL", "mg/L"): Decimal("0.001"),
-    ("g/L", "mg/L"): Decimal(1000),
-    ("kg/m3", "mg/L"): Decimal(1),      # 1 kg/m³ = 1 g/L = 1000 mg/L? 见 REFERENCE 说明
-    # 质量分数
-    ("%", "%"): Decimal(1),
-    # 时间
-    ("day", "day"): Decimal(1),
-    ("d", "day"): Decimal(1),
-    ("h", "day"): Decimal(1) / Decimal(24),
-    ("week", "day"): Decimal(7),
-    # 应力
-    ("MPa", "MPa"): Decimal(1),
-    ("kPa", "MPa"): Decimal("0.001"),
-    ("Pa", "MPa"): Decimal("0.000001"),
-}
+# 同量纲内、系数确定的换算；跨量纲或未登记的单位一律拒绝（不静默错算）。
+# 每个单位登记 (量纲, 到该量纲基准单位的系数)；同量纲任意两单位可双向换算：
+#     value_dst = value_src * factor(src) / factor(dst)
+# 这样 mg/L <-> ug/mL、ug/L <-> mg/L、mg/m3 <-> ug/m3 等方向都覆盖，不再单向登记。
+_UNIT_SPECS = [
+    # (量纲, 到基准的系数, [单位写法...])
+    # 质量浓度：基准 mg/L
+    ("mass_conc", "1000", ["g/L"]),
+    ("mass_conc", "1", ["mg/L", "mg/dm3"]),
+    ("mass_conc", "0.001", ["ug/L", "mg/m3"]),
+    ("mass_conc", "0.000001", ["ng/L", "ug/m3"]),
+    ("mass_conc", "0.000000001", ["pg/L", "ng/m3"]),
+    ("mass_conc", "1000", ["mg/mL"]),
+    ("mass_conc", "1000000", ["g/mL"]),
+    ("mass_conc", "1", ["ug/mL"]),            # 1 ug/mL = 1 mg/L
+    ("mass_conc", "0.001", ["ng/mL"]),
+    ("mass_conc", "0.000001", ["pg/mL"]),
+    ("mass_conc", "10", ["mg/dL"]),            # 1 mg/dL = 10 mg/L
+    ("mass_conc", "0.01", ["ug/dL"]),
+    ("mass_conc", "1", ["g/m3"]),              # 1 g/m3 = 1 mg/L
+    ("mass_conc", "1000", ["kg/m3"]),          # 1 kg/m3 = 1000 mg/L
+    # 质量分数：基准 mg/kg
+    ("mass_frac", "1000000", ["kg/kg"]),
+    ("mass_frac", "1000", ["g/kg"]),
+    ("mass_frac", "1", ["mg/kg", "ug/g"]),
+    ("mass_frac", "0.001", ["ug/kg", "ng/g"]),
+    ("mass_frac", "0.000001", ["ng/kg"]),
+    ("mass_frac", "1000", ["mg/g"]),
+    # 无量纲比例：基准 1
+    ("fraction", "0.01", ["%"]),
+    ("fraction", "0.001", ["‰"]),
+    # 时间：基准 day
+    ("time", "1", ["day", "days", "d"]),
+    ("time", "1/24", ["h", "hr", "hour", "hours"]),
+    ("time", "1/1440", ["min", "mins", "minute", "minutes"]),
+    ("time", "1/86400", ["s", "sec", "secs", "second", "seconds"]),
+    ("time", "7", ["week", "weeks", "wk", "wks"]),
+    # 压力/应力：基准 Pa
+    ("pressure", "1", ["Pa", "N/m2"]),
+    ("pressure", "1000", ["kPa"]),
+    ("pressure", "1000000", ["MPa", "N/mm2"]),
+    ("pressure", "1000000000", ["GPa"]),
+    ("pressure", "100000", ["bar"]),
+    ("pressure", "100", ["mbar"]),
+    ("pressure", "101325", ["atm"]),
+    ("pressure", "133.322387415", ["mmHg", "torr"]),
+    # 长度：基准 m
+    ("length", "0.000000001", ["nm"]),
+    ("length", "0.000001", ["um"]),
+    ("length", "0.001", ["mm"]),
+    ("length", "0.01", ["cm"]),
+    ("length", "1", ["m"]),
+    ("length", "1000", ["km"]),
+    # 体积：基准 L
+    ("volume", "0.000001", ["uL"]),
+    ("volume", "0.001", ["mL", "cm3"]),
+    ("volume", "0.01", ["dL"]),
+    ("volume", "1", ["L", "dm3"]),
+    ("volume", "1000", ["m3"]),
+    # 质量：基准 g
+    ("mass", "0.000001", ["ug"]),
+    ("mass", "0.001", ["mg"]),
+    ("mass", "1", ["g"]),
+    ("mass", "1000", ["kg"]),
+    ("mass", "1000000", ["t", "tonne"]),
+    # 能量：基准 J
+    ("energy", "1", ["J"]),
+    ("energy", "1000", ["kJ"]),
+    ("energy", "1000000", ["MJ"]),
+    ("energy", "4.184", ["cal"]),
+    ("energy", "4184", ["kcal"]),
+    ("energy", "3600", ["Wh"]),
+    ("energy", "3600000", ["kWh"]),
+    # 面积：基准 m2
+    ("area", "0.000001", ["mm2"]),
+    ("area", "0.0001", ["cm2"]),
+    ("area", "1", ["m2"]),
+    ("area", "10000", ["ha"]),
+    ("area", "1000000", ["km2"]),
+]
 
-# 上面 kg/m3→mg/L 容易误解：kg/m³ = 1000 g/m³ = 1 g/L = 1000 mg/L。
-# 这里显式覆盖，避免沿用上面手写值造成 1000 倍误差（见 references/unit-conversion.md）。
-UNIT_FACTORS[("kg/m3", "mg/L")] = Decimal(1000)
+# 水质/土壤文献里常用的约定等价值（同一数值在不同量纲写法下引用）：
+# 稀水溶液 1 ppm ~= 1 mg/L、1 ppb ~= 1 ug/L；固体 1 ppm = 1 mg/kg、1 ppb = 1 ug/kg。
+# 仅在源/目标恰为这些约定单位时按对应量纲匹配；跨量纲换算仍需显式登记。
+_CONVENTION_ALIASES = {
+    "ppm": [("mass_conc", "1"), ("mass_frac", "1")],
+    "ppb": [("mass_conc", "0.001"), ("mass_frac", "0.001")],
+}
 
 
 def unit_key(u: str) -> str:
-    """单位比较键：统一微符号（μ/µ→u）、上标（³→3）、大小写与空格。
+    """单位比较键：统一微符号（mu/micro->u）、上标/负指数、中点、大小写与空格。
 
-    例：`μg/mL`、`µg/mL`、`ug/mL` 都归一到 `ug/ml`；`kg/m³` → `kg/m3`。
-    只用于查找已登记系数，不改变输出里展示的原始单位写法。
+    例：`ug/mL`、`µg/mL`、`ug mL-1` 都归一到 `ug/ml` 或 `ugml-1`；
+    `kg/m3` 保持 `kg/m3`。只用于查找已登记系数，不改变输出里展示的原始单位写法。
     """
     t = unicodedata.normalize("NFKC", strip_text(u))
-    t = t.replace("μ", "u").replace("µ", "u").replace("³", "3").replace(" ", "")
-    return t.casefold()
+    t = t.replace("\u03bc", "u").replace("\u00b5", "u")
+    t = t.replace("\u207b\u00b9", "-1").replace("\u207b\u00b2", "-2").replace("\u207b\u00b3", "-3")
+    t = t.replace("\u00b3", "3").replace("\u00b2", "2").replace("\u00b9", "1")
+    t = t.replace("\u00b7", " ").replace("\u2022", " ").replace("\u22c5", " ").replace("*", "")
+    t = t.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-")
+    t = t.casefold()
+    t = re.sub(r"\s+", "", t)
+    return t
 
 
-_UNIT_FACTORS_NORM: dict[tuple[str, str], Decimal] = {}
-for (_s, _d), _f in UNIT_FACTORS.items():
-    _UNIT_FACTORS_NORM[(unit_key(_s), unit_key(_d))] = _f
+def _unit_variants(alias: str) -> set:
+    """把一个单位写法展开成常见等价写法（含 L-1 / m-3 这种指数写法）。"""
+    k = unit_key(alias)
+    out = {k}
+    if "/" in k:
+        a, b = k.split("/", 1)
+        out.add(a + b + "-1")
+        out.add(a + b + "^-1")
+        m = re.match(r"^(.*?)(\d)$", b)
+        if m:
+            out.add(a + m.group(1) + "-" + m.group(2))
+            out.add(a + m.group(1) + "^-" + m.group(2))
+    return out
+
+
+_UNIT_REG = {}
+for _dim, _fac, _aliases in _UNIT_SPECS:
+    for _al in _aliases:
+        for _v in _unit_variants(_al):
+            _UNIT_REG.setdefault(_v, []).append((_dim, Fraction(_fac)))
+for _al, _entries in _CONVENTION_ALIASES.items():
+    for _dim, _fac in _entries:
+        _UNIT_REG.setdefault(unit_key(_al), []).append((_dim, Fraction(_fac)))
+
+
+def _unit_candidates(u: str) -> list:
+    k = unit_key(u)
+    if not k:
+        return []
+    cands = _UNIT_REG.get(k)
+    if cands:
+        return cands
+    if k.endswith("s") and len(k) > 2 and k[:-1] in _UNIT_REG:
+        return _UNIT_REG[k[:-1]]
+    return []
+
+
+def unit_known(u: str) -> bool:
+    """该单位写法是否在可换算清单里（用于从表头括号里兜底提取目标单位）。"""
+    return bool(_unit_candidates(u))
 
 
 def unit_convert(value: Decimal, src_unit: str, dst_unit: str, decimals=None):
-    """返回 (新值, 记录)。不可换算时返回 (None, {'status':'refused'})。"""
+    """同量纲双向换算。返回 (新值, 记录)；不可换算时返回 (None, 拒绝记录)。
+
+    记录里保留 factor / inverse，换算可逆、可回滚核对；拒绝时给出原因
+    （未登记单位、跨量纲、缺换算依据），由上层登记到 unit_mapping.json。
+    """
     key = (strip_text(src_unit), strip_text(dst_unit))
     if key[0] == "" or key[1] == "":
-        return None, {"status": "unit_unknown", "src": key[0], "dst": key[1]}
+        return None, {"status": "unit_unknown", "src": key[0], "dst": key[1],
+                      "reason": "源单位或目标单位为空"}
     if key[0] == key[1] or unit_key(key[0]) == unit_key(key[1]):
         return value, {"status": "same_unit", "factor": "1", "src": key[0], "dst": key[1],
                        "inverse": "1"}
-    factor = _UNIT_FACTORS_NORM.get((unit_key(key[0]), unit_key(key[1])))
-    if factor is None:
-        return None, {"status": "refused", "reason": "未登记换算关系（缺系数或跨量纲）",
+    cs, cd = _unit_candidates(key[0]), _unit_candidates(key[1])
+    if not cs or not cd:
+        return None, {"status": "refused", "reason": "未登记单位（缺系数或不在可换算清单内）",
                       "src": key[0], "dst": key[1]}
-    new = value * factor
-    if decimals is not None:
-        new = new.quantize(Decimal(1).scaleb(-decimals))
-    return new, {"status": "converted", "factor": str(factor), "src": key[0], "dst": key[1],
-                 "inverse": str(Decimal(1) / factor)}
+    for d_src, f_src in cs:
+        for d_dst, f_dst in cd:
+            if d_src == d_dst:
+                factor = f_src / f_dst
+                new = value * Decimal(factor.numerator) / Decimal(factor.denominator)
+                if decimals is not None:
+                    new = new.quantize(Decimal(1).scaleb(-decimals))
+                fac_d = Decimal(factor.numerator) / Decimal(factor.denominator)
+                inv_d = Decimal(factor.denominator) / Decimal(factor.numerator)
+                return new, {"status": "converted", "dimension": d_src,
+                             "factor": str(fac_d), "src": key[0], "dst": key[1],
+                             "inverse": str(inv_d)}
+    return None, {"status": "refused",
+                  "reason": "跨量纲（缺密度/摩尔质量等换算依据，不做假设）",
+                  "src": key[0], "dst": key[1]}
 
 
 # ---------------------------------------------------------------- 日期/时间格式
@@ -432,7 +569,7 @@ def unit_convert(value: Decimal, src_unit: str, dst_unit: str, decimals=None):
 DATE_RE = re.compile(
     r"^(?P<y>\d{4})[-/.](?P<m>\d{1,2})[-/.](?P<d>\d{1,2})"
     r"(?:[ T](?P<H>\d{1,2}):(?P<M>\d{2})(?::(?P<S>\d{2})(?:\.(?P<f>\d+))?)?)?"
-    r"\s*(?P<tz>Z|[+-]\d{2}:?\d{2})?$")
+    r"\s*(?P<tz>[Zz]|[+-]\d{2}:?\d{2})?$")
 CN_DATE_RE = re.compile(
     r"^(?P<y>\d{4})\s*年\s*(?P<m>\d{1,2})\s*月\s*(?P<d>\d{1,2})\s*日"
     r"(?:\s*(?P<H>\d{1,2}):(?P<M>\d{2})(?::(?P<S>\d{2}))?)?$")

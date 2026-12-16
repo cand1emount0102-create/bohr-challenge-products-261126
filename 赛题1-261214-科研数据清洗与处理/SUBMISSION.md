@@ -23,8 +23,8 @@
 一条命令跑完一个案例（脚本在 SKILL.md 同目录的 `scripts/` 下，用绝对路径避免 cwd 不同）：
 
 ```bash
-SKILL_DIR="<SKILL.md 所在目录，通常 /skills/weekly-skill>"
-python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
+python /skills/weekly-skill/scripts/run_case.py --input /input --work /app/work --out /app/output
+# 本机/其他路径：SKILL_DIR="$(dirname "$(find / -maxdepth 4 -name SKILL.md 2>/dev/null | head -1)")"
 ```
 
 内部顺序固定为：**发现输入 → 字段盘点 → 规则驱动清洗 → 字段级报告 → 复跑一致性 → 独立复核 → 契约落位**。
@@ -39,7 +39,7 @@ python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 | 四态语义放 `missing_states.csv`（sidecar） | 清洗表数值列保持可直接进统计，语义不丢 |
 | 规则**外置**为 `rules.yaml`（R01–R13，含 rationale/clause） | "每个字段的处理是否有明确规则和依据"是可判分的 |
 | 变更日志带 `old → new + rule_id + locator` | 任何改动都能回到源文件行号核对 |
-| 单位换算留 `factor/inverse` 并**回滚校验**，系数未登记或目标单位未声明就拒绝并保留原值（含后缀） | 静默换算错 1000 倍、或静默丢掉单位后缀都比不换算更糟 |
+| 同量纲单位**双向换算**，留 `factor/inverse` 并**回滚校验**；未登记/跨量纲/目标单位未声明则拒绝：清洗表保留数值、去后缀（数值列可进统计），原件与单位登记 `refused` + `change_log` | 静默换算错 1000 倍、或让数值列混入单位文本都会破坏下游统计 |
 | 日期/时间归一为 ISO 8601（保留时区、不假设）；日/月有歧义则保留原文并登记拒绝 | 避免把日期转成不可比文本，也避免把 05/01 猜成 1 月 5 日或 5 月 1 日 |
 | 近似重复与主键冲突**只标记不合并**，给出差异字段与建议动作 | 近似重复可能是不同批次；没有工单授权就合并会静默改变科学结论 |
 | 表头前说明行/全空行跳过但仍用源文件**物理行号**做 locator；多表/多 sheet/SQLite 均支持 | 真实汇总表转写件常带标题行、空行、多页签或多表；换形态不崩且改动仍可回查 |
@@ -94,8 +94,9 @@ python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 - 缺失 14 个单元格按四态登记（ND 6 / 录入缺失 8），**无一被插补**（自检 `no_imputation` 通过）；
 - 改动 12 个单元格、标记异常 32 条（只标记，未删未盖帽）；解析出 0 组近似重复、0 组主键冲突；
 - 一致性自检 6/6、独立复核 7/7、第二遍复跑逐字节一致；
-- 脚本自测 10/10（单位可逆、去重策略、gb18030、表头重复、空表、近似重复与主键冲突、
-  未知单位拒绝、日期归一/歧义拒绝、说明行与空行物理行号、无 PyYAML 兜底与字典 schema 归一）。
+- 脚本自测 13/13（单位可逆、去重策略、gb18030、表头重复、空表、近似重复与主键冲突、
+  未知单位拒绝、日期归一/歧义拒绝、说明行与空行物理行号、无 PyYAML 兜底与字典 schema 归一、
+  同量纲双向换算、输入发现抗关键词误判、表头括号单位兜底）。
 
 ### 已知局限（如实写）
 
@@ -103,13 +104,13 @@ python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 2. 完全重复行有 29 行，其中 25 行是源表自带、4 行是表尾追加副本；字典规则要求"完全相同的整行保留一条"，
    故一并去重，并在 `uncertainty` 与报告里写明数量与切换方式（`--duplicate-policy flag_only` 时保留全部 1034 行、重复只登记不删除）；
 3. 本案例没有跨单位单元格、近似重复/主键冲突或日期列，这些分支**未被本地案例数据触发**，
-   其正确性由 `selftest.py` 的夹具（10 项）与多表/SQLite 冒烟验证证明，不在正式案例上声明"已验证"；
+   其正确性由 `selftest.py` 的夹具（13 项）与多表/SQLite 冒烟验证证明，不在正式案例上声明"已验证"；
 4. 本地对照用的是复刻基线，不是平台基线；本地分只用于防退步与找缺陷，不代表平台分。
 
 ## 复现
 
 ```bash
-python scripts/selftest.py                                   # 脚本自测 10 项（需在 Skill 目录或改用绝对路径）
-python scripts/run_case.py --input /input --work work --out output
-python scripts/verify_cleaning.py --out output --source /input/<表文件>
+python "$SKILL_DIR/scripts/selftest.py"                      # 脚本自测 13 项
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
+python "$SKILL_DIR/scripts/verify_cleaning.py" --out output --source /input/<表文件>
 ```

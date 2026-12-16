@@ -36,46 +36,55 @@ from cleanlib import sha256, write_json  # noqa: E402
 SLOTS = {
     "table": ["cleaned_table", "clean_table", "cleaned_dataset", "cleaned_data", "clean_data",
               "result_table", "output_table", "processed_table", "cleaned_file", "cleaned_csv",
-              "清洗表", "结果表", "清洗后表", "cleaned"],
+              "dataset", "table", "cleaned", "clean",
+              "清洗表", "结果表", "清洗后表"],
     "quality_report": ["quality_report", "data_quality_report", "quality_report_path",
-                       "qc_report", "report_path", "report_file", "quality_report_file",
-                       "质量报告", "质量报告路径"],
+                       "quality_report_file", "report_path", "report_file", "qc_report",
+                       "report", "quality", "report_md", "质量报告", "质量报告路径"],
     "field_issues": ["field_issues", "field_level_issues", "per_field_issues", "field_issue_list",
                      "field_problems", "column_issues", "field_quality", "issue_list",
-                     "field_issues_summary", "字段级问题清单", "字段级", "问题清单"],
+                     "field_issues_summary", "field_issue", "per_field", "field_level",
+                     "issue", "problem", "profile",
+                     "字段级问题清单", "字段级", "问题清单"],
     "changes": ["changes", "change_log", "transform_log", "transformation_log",
                 "modification_log", "edit_log", "change_records", "change_records_list",
-                "modifications", "diff", "changes_made", "变更日志", "变更记录", "改动"],
+                "modifications", "diff", "trace", "changes_made", "transformations", "conversion_log",
+                "变更日志", "变更记录", "改动", "变更"],
     "rules": ["rules", "cleaning_rules", "rule_table", "rule_set", "rule_config", "rules_yaml",
-              "policy", "policies", "rules_applied", "规则表", "清洗规则", "规则"],
+              "policy", "policies", "rules_applied", "rules_file", "config",
+              "规则表", "清洗规则", "规则"],
     "row_accounting": ["row_accounting", "row_counts", "row_summary", "accounting",
                        "row_conservation", "row_stats", "row_count_summary", "行数守恒", "行数"],
     "unit_mapping": ["unit_mapping", "unit_conversions", "unit_conversion_map", "unit_table",
-                     "unit_map", "conversions", "单位换算", "单位映射", "单位"],
+                     "unit_map", "conversions", "units", "unit", "conversion", "mapping",
+                     "conversion_table", "单位换算", "单位映射", "单位"],
     "missing_states": ["missing_states", "missing_value_states", "missing_state", "missing_detail",
-                       "missing_summary", "missing_values", "missingness", "four_states",
-                       "缺失状态", "缺失四态", "缺失"],
+                       "missing_summary", "missing_values", "missingness", "missing", "four_states",
+                       "nd", "lod", "缺失状态", "缺失四态", "缺失"],
     "outliers": ["outliers", "outlier_flags", "flagged_outliers", "anomaly_flags", "anomalies",
-                 "outlier_records", "异常标记", "异常值", "异常"],
+                 "outlier_records", "flagged", "anomaly", "异常标记", "异常值", "异常"],
     "approx_duplicates": ["approx_duplicates", "approximate_duplicates", "near_duplicates",
                           "duplicate_groups", "duplicate_flags", "近似重复", "重复组"],
     "primary_key_conflicts": ["primary_key_conflicts", "key_conflicts", "pk_conflicts",
                               "duplicate_keys", "主键冲突"],
-    "datetime_records": ["datetime_records", "date_conversions", "date_normalization",
+    "datetime_records": ["datetime_records", "date_conversion", "date_conversions", "date_normalization",
                          "datetime_normalization", "日期规范化", "日期"],
-    "uncertainty": ["uncertainty", "uncertainties", "limitations", "open_questions",
-                    "open_issues", "risks", "caveats", "unresolved", "不确定", "未解决项"],
+    "uncertainty": ["uncertainty", "uncertainties", "limitations", "limitation", "open_questions",
+                    "open_question", "open_issues", "risks", "risk", "caveats", "unresolved",
+                    "不确定", "未解决项"],
     "sources": ["sources", "source_files", "input_sources", "provenance", "evidence", "locators",
-                "citations", "references", "input_snapshot", "来源", "证据", "输入快照"],
+                "source", "locator", "citation", "citations", "references", "input_snapshot",
+                "来源", "证据", "输入快照"],
     "status": ["status", "state", "outcome", "状态"],
     "summary": ["summary", "conclusion", "abstract", "key_findings", "findings", "answer",
                 "result_summary", "结论", "摘要", "小结"],
     "artifacts": ["artifacts", "artifact", "outputs", "files", "deliverables", "generated_files",
                   "产物", "输出文件"],
     "verification": ["verification", "self_check", "checks", "audit", "consistency_checks",
-                     "validation", "verification_report", "复核", "自检", "一致性"],
+                     "validation", "verification_report", "quality_checks",
+                     "复核", "自检", "一致性"],
     "workorder_coverage": ["workorder_coverage", "work_order_coverage", "task_coverage",
-                           "workorder_checklist", "工单核对", "工单覆盖"],
+                           "workorder_checklist", "checklist", "工单核对", "工单覆盖"],
     "downstream_handoff": ["downstream_handoff", "handoff", "handoff_notes", "analysis_readiness",
                            "下游交接"],
     "descriptive_stats": ["descriptive_stats", "descriptive_statistics", "summary_stats",
@@ -84,34 +93,79 @@ SLOTS = {
                    "统计结果", "统计"],
     "figures": ["figures", "figure", "charts", "plots", "visualizations", "charts_figures",
                 "图", "图表"],
-    "code": ["code", "scripts", "script_files", "code_manifest", "implementation", "代码", "脚本"],
-    "table_meta": ["table_meta", "input_meta", "source_meta", "table_info", "源表信息"],
+    "code": ["code", "scripts", "script", "script_files", "code_manifest", "implementation",
+             "代码", "脚本"],
+    "table_meta": ["table_meta", "input_meta", "source_meta", "table_info", "元数据", "源表信息"],
     "contract_fields": ["contract_fields"],
 }
 
 
-def tokens(name: str) -> set[str]:
+def _norm_field(name) -> str:
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name))
-    return {t for t in re.split(r"[^0-9a-zA-Z\u4e00-\u9fff]+", s.casefold()) if t}
+    s = s.casefold()
+    s = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "_", s)
+    return s.strip("_")
 
 
-def resolve_slot(field: str) -> str | None:
-    low = str(field).casefold()
-    for slot, keys in SLOTS.items():
-        if low in [k.casefold() for k in keys]:
-            return slot
+def tokens(name) -> set:
+    """字段名/别名切成词；英文单复数做轻量归一（units -> unit），中文整词保留。"""
+    out = set()
+    for t in _norm_field(name).split("_"):
+        if not t:
+            continue
+        out.add(t)
+        if len(t) > 3 and t.endswith("s") and not t.endswith("ss"):
+            out.add(t[:-1])
+    return out
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def resolve_slot(field):
+    """按语义把契约字段名映射到槽位。
+
+    规则（按优先级）：
+      1) 归一化后与别名完全相同；
+      2) 别名的词全部出现在字段词里（如 unit_conversions -> unit_conversion_map）；
+      3) 字段词全部出现在别名词里（如 units -> unit_mapping 的 units）；
+      4) 有长度>=3 的公共词，按覆盖率给弱分；
+      5) 中文别名作为子串命中。
+    同分保持 SLOTS 声明顺序；低于阈值返回 None（交给类型默认并记 defaulted）。
+    """
+    f = _norm_field(field)
+    if not f:
+        return None
+    ft = tokens(field)
+
     for slot, keys in SLOTS.items():
         for k in keys:
-            k = k.casefold()
-            if k and (k in low or low in k) and abs(len(k) - len(low)) <= 12:
+            if f == _norm_field(k):
                 return slot
-    ft = tokens(field)
-    best, best_hit = None, 0
+
+    best, best_score = None, 0
     for slot, keys in SLOTS.items():
-        hit = len(ft & {t for k in keys for t in tokens(k)})
-        if hit > best_hit:
-            best, best_hit = slot, hit
-    return best if best_hit else None
+        slot_score = 0
+        for k in keys:
+            kn = _norm_field(k)
+            if not kn:
+                continue
+            if _CJK_RE.search(kn):
+                if kn in f:
+                    slot_score = max(slot_score, 50 + 5 * len(kn))
+                continue
+            kt = tokens(k)
+            if kt and kt <= ft:
+                slot_score = max(slot_score, 100 + 10 * len(kt))
+            elif ft and ft <= kt and all(len(t) >= 3 for t in ft):
+                slot_score = max(slot_score, 70 + 4 * len(ft))
+            else:
+                good = {t for t in (kt & ft) if len(t) >= 3}
+                if good:
+                    slot_score = max(slot_score, 20 + 6 * len(good) * (len(good) / len(kt)))
+        if slot_score > best_score:
+            best, best_score = slot, slot_score
+    return best if best_score >= 20 else None
 
 
 def _default_for(t: str):
@@ -122,6 +176,14 @@ def _default_for(t: str):
 def build(case: dict, values: dict, out_dir: str, artifacts: list[str]) -> tuple[dict, dict]:
     contract, src = ca.find_contract(case)
     contract = contract or {}
+    # 语义槽兜底：清洗结果在 values 里以 cleaned_table 存放，但契约字段可能叫
+    # cleaned_dataset / clean_table / data_table 等；这里统一补一个 "table" 槽，
+    # 否则换一个契约命名就会落到 default_by_type（空串）。
+    values = dict(values)
+    if "table" not in values and "cleaned_table" in values:
+        values["table"] = values["cleaned_table"]
+    if "changes" not in values and "transform_log" in values:
+        values["changes"] = values["transform_log"]
     result: dict = {}
     filled, defaulted, unresolved, mapping = [], [], [], {}
 
