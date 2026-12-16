@@ -1,0 +1,31 @@
+# Q4 多步骤分析 · 默认规则配置（可随案例修订，不需要改代码）
+# 所有阈值都写在这里，便于平台出分后按评语做定点修改。
+seed: 20261214
+encoding_candidates: [utf-8-sig, utf-8, gb18030, latin-1]
+
+analysis:
+  group_hints: [class, species, group, batch, treatment, genotype, condition, variety, type, label, cultivar]
+  value_hints: [alcohol, petal_length, compressive_strength, conc_mg_per_L, value, measurement, strength, yield]
+  max_group_levels: 20
+  min_group_n: 3
+  alpha: 0.05
+
+cleaning:
+  sentinel_numeric: [-999, -9999, 9999, -1.0e9]
+  sentinel_text: ["", "NA", "N/A", "null", "NULL", "nan", "NaN", "-", "—", "none", "None"]
+  # 宽表(>=4列)完全重复行按注入重复删除；窄表只标记，避免把真实重复观测删掉
+  dedup_min_columns: 4
+  normalize_text: true
+  numeric_parse_strict: false
+
+plot:
+  width: 7.2
+  height: 4.6
+  dpi: 120
+  font_family: DejaVu Sans
+  show_points: true
+
+budget:
+  max_model_requests: 64
+  max_seconds: 900
+  max_response_tokens: 16384
