@@ -35,13 +35,24 @@ DOC_EXT = {".md", ".json", ".yaml", ".yml", ".txt"}
 FEATURES = {
     "dictionary": ["unit", "units", "physical_bounds", "bounds", "字段", "单位",
                    "dictionary", "数据字典", "primary_key", "字段语义", "量纲",
-                   "fields", "columns", "role", "range", "描述", "范围", "类型"],
+                   "field_definitions", "variables", "数据类型", "取值范围"],
     "metric_rules": ["qc_rules", "qc", "fault_tokens", "sentinel", "precision",
                      "metrics", "检出限", "哨兵", "规则", "tolerance", "round_on_convert",
-                     "missing_sentinel", "nd_tokens", "lod_tokens"],
+                     "missing_sentinel", "nd_tokens", "lod_tokens", "bounds", "valid_range"],
     "workorder": ["工单", "workorder", "work order", "任务项", "w1", "w2", "w3",
-                  "deliverable", "交付", "验收"],
+                  "deliverable", "交付", "验收", "任务要求"],
 }
+
+NAME_HINTS = {
+    "dictionary": ("dictionary", "dict", "schema", "字典"),
+    "metric_rules": ("metric_rules", "metric-rules", "rules", "qc", "规则"),
+    "workorder": ("workorder", "work_order", "work-order", "工单", "checklist"),
+    "task": ("task", "instruction", "readme", "说明", "任务"),
+}
+
+# 硬表扩展名：结构本身就是表，不因内容里出现 qc/precision 等词就改判
+HARD_TABLE_EXT = {".csv", ".tsv", ".xlsx", ".xls", ".xlsm"}
+SOFT_TABLE_EXT = {".txt", ".data"}
 
 
 def _peek(path: str, n: int = 6000) -> str:
@@ -64,26 +75,64 @@ def classify(path: str) -> tuple[str, float, str]:
     if ext in DB_EXT:
         return "database", 0.95, "扩展名"
 
-    low = _peek(path) if ext in (DOC_EXT | TABLE_EXT) else ""
-    scores = {}
-    for role, kws in FEATURES.items():
-        scores[role] = sum(1 for k in kws if k in low)
+    # 1) 表格类：先看扩展名 + 结构，再看内容；避免数据表因为列名/说明里出现
+    #    qc/precision/units 等词被误判成字典或规则文件。
+    if ext in HARD_TABLE_EXT:
+        if ext in (".xlsx", ".xls", ".xlsm"):
+            return "table", 0.95, "扩展名（Excel 工作簿）"
+        low = _peek(path)
+        lines = [ln for ln in low.splitlines() if ln.strip()][:20]
+        if lines:
+            first = lines[0].lstrip()
+            # 误命名成 .csv 的 JSON：首行以 { 开头，不算表
+            if not first.startswith("{"):
+                # 单列 CSV/TSV 也认表；只有明显是 YAML（首行 key: value 且无分隔符）时才不判表
+                has_delim = any(d in lines[0] for d in (",", "\t", ";", "|"))
+                looks_yaml = (":" in lines[0] and not has_delim and
+                              re.match(r"^\s*[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff -]*:\s*\S", lines[0]))
+                if has_delim or not looks_yaml:
+                    if len(lines) >= 2:
+                        best_d, best_n = None, 0
+                        for d in (",", "\t", ";", "|"):
+                            n = sum(1 for ln in lines[:12] if ln.count(d) >= 1)
+                            if n > best_n:
+                                best_d, best_n = d, n
+                        return "table", 0.95, f"扩展名+多行行列结构(分隔符 {best_d!r} 出现 {best_n} 行)"
+                    return "table", 0.9, "扩展名（表头/单行表）"
 
-    if ext in TABLE_EXT:
-        # 多行都出现同一分隔符（逗号/制表/分号/竖线）→ 更像表；小表（1 列除外）也认
+    low = _peek(path)
+    scores = {role: sum(1 for k in kws if k in low) for role, kws in FEATURES.items()}
+    for role, hints in NAME_HINTS.items():
+        if role in scores and any(h in base for h in hints):
+            scores[role] += 2
+
+    # 记录型 JSON（list[dict]）当表处理
+    if ext == ".json":
+        try:
+            with open(path, encoding="utf-8-sig") as fh:
+                obj = json.load(fh)
+            if isinstance(obj, list) and obj and all(isinstance(x, dict) for x in obj[:5]):
+                if scores["dictionary"] < 4 and scores["metric_rules"] < 4:
+                    return "table", 0.9, "JSON 记录数组"
+        except (OSError, ValueError, UnicodeDecodeError):
+            pass
+
+    # .txt/.data 软表：多行一致分隔符才认，避免把说明文本当表
+    if ext in SOFT_TABLE_EXT:
         lines = [ln for ln in low.splitlines() if ln.strip()][:12]
-        if len(lines) >= 2:
+        if len(lines) >= 3:
             best_d, best_n = None, 0
             for d in (",", "\t", ";", "|"):
                 n = sum(1 for ln in lines if ln.count(d) >= 1)
                 if n > best_n:
                     best_d, best_n = d, n
-            if best_n >= 2 and scores["dictionary"] < 3 and scores["metric_rules"] < 3:
-                return "table", 0.9, f"扩展名+多行行列结构(分隔符 {best_d!r} 出现 {best_n} 行)"
+            if best_n >= 3 and best_n / len(lines) >= 0.7 and scores["dictionary"] < 3 \
+                    and scores["metric_rules"] < 3 and scores["workorder"] < 2:
+                return "table", 0.85, f"文本表：分隔符 {best_d!r} 出现在 {best_n}/{len(lines)} 行"
 
     best = max(scores, key=scores.get) if scores else "other"
-    if scores.get(best, 0) >= 3:
-        conf = min(0.95, 0.5 + 0.1 * scores[best])
+    if scores.get(best, 0) >= 2:
+        conf = min(0.95, 0.45 + 0.1 * scores[best])
         return best, conf, f"内容特征命中 {scores[best]} 条（{best}）"
     if ext in DOC_EXT and scores.get("workorder", 0) >= 1:
         return "workorder", 0.55, "弱特征：疑似工单，需人工确认"
@@ -124,7 +173,9 @@ def discover(input_dir: str, work: str, overrides: dict[str, str] | None = None)
         cands = [f for f in files if f["role"] == role]
         if not cands:
             continue
-        cands.sort(key=lambda x: -x["confidence"])
+        cands.sort(key=lambda x: (-x["confidence"],
+                                  -x["bytes"] if role == "table" else 0,
+                                  x["path"]))
         chosen[role] = cands[0]["abs"]
         if len(cands) > 1:
             ambiguous[role] = [c["path"] for c in cands]

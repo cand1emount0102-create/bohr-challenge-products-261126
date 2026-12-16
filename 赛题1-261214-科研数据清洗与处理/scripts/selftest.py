@@ -15,10 +15,13 @@
   4. 表头重复：两列同名 → 改名并留痕，不能静默覆盖
   5. 空表：只有表头 → 走 failed 分支，不产出假数据
   6. 近似重复与主键冲突：单位写法不同但归一后相同只标记；主键重复但值不同只标记
-  7. 单位不明/未登记：拒绝换算并保留原值（含单位后缀），不静默去后缀
+  7. 单位不明/未登记：拒绝换算；清洗表保留数值（去后缀）、原值与单位登记 refused/change_log
   8. 日期时间：无歧义格式归一为 ISO 8601；日/月顺序有歧义则保留原文并登记拒绝
   9. 标题说明行与全空行：跳过但不丢 locator（仍按源文件物理行号回查）
  10. 无 PyYAML 的 YAML 兜底解析 + 多写法数据字典归一
+ 11. 同量纲双向换算（mg/L、µg/L、mg/m³、µg/m³、µg/mL 任意方向）
+ 12. 输入发现：带 qc/precision/units 等词的数据表仍判 table（不被误判为字典/规则）
+ 13. 字典未写单位时从表头括号（如 "conc (mg/L)"）兜底提取目标单位
 
 用法
 ----
@@ -37,6 +40,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clean_pipeline  # noqa: E402
+import discover_inputs  # noqa: E402
 import profile_table  # noqa: E402
 from cleanlib import read_table, sha256  # noqa: E402
 
@@ -141,12 +145,17 @@ def case_unit_refused(tmp):
     json.dump({"units": {"conc": "mg/L"}}, open(d, "w", encoding="utf-8"), ensure_ascii=False)
     r = clean_pipeline.run(t, w, o, dictionary_path=d)
     refused = r["unit_records"]["refused"]
-    reasons = {x["reason"] for x in refused}
+    reasons = {str(x["reason"]) for x in refused}
     row0 = r["clean_rows"][0]
-    ok = (len(refused) == 2 and any("未登记" in str(x) for x in reasons) and "target_unit_unknown" in reasons
-          and row0[1] == "3.2 lbs" and row0[2] == "3.2 µg/mL")
-    check("unit_unknown_refused_keeps_raw", ok,
-          f"拒绝 {len(refused)} 处，原因 {sorted(str(x) for x in reasons)}；保留原值 {row0[1:]}（未静默去后缀）")
+    ch = r["changes"]
+    ok = (len(refused) == 2 and any("未登记" in x or "跨量纲" in x for x in reasons)
+          and "target_unit_unknown" in reasons
+          and row0[1] == "3.2" and row0[2] == "3.2"          # 清洗表保持数值，不留单位文本
+          and all(x["value"].endswith(("lbs", "µg/mL")) or "µg/mL" in x["value"] for x in refused)
+          and len(ch) == 2 and all(c["action"] == "strip_unit_unconverted" for c in ch))
+    check("unit_unknown_refused_keeps_numeric_and_logs", ok,
+          f"拒绝 {len(refused)} 处（原因 {sorted(reasons)}）；清洗表保留数值 {row0[1:]}；"
+          f"原件与后缀登记在 unit_mapping.refused / change_log")
 
 
 def case_datetime(tmp):
@@ -203,6 +212,56 @@ def case_yaml_and_dict_schema(tmp):
     check("yaml_fallback_and_dict_schema", ok,
           f"内置YAML解析 tokens={tokens} bounds={bounds}；字典 schema 归一 pk={nd['primary_key']}")
 
+def case_bidirectional_units(tmp):
+    t, d, w, o = (os.path.join(tmp, f) for f in ("bi.csv", "bi.json", "biw", "bio"))
+    _csv(t, ["sample", "a", "b"],
+         [["S1", "2.5 mg/m3", "250 µg/L"], ["S2", "500 µg/m3", "12.5 ug/mL"]])
+    json.dump({"units": {"a": "µg/m³", "b": "mg/L"}},
+              open(d, "w", encoding="utf-8"), ensure_ascii=False)
+    r = clean_pipeline.run(t, w, o, dictionary_path=d)
+    um = r["unit_records"]
+    got = [row[1:] for row in r["clean_rows"]]
+    ok = (len(um["conversions"]) == 3 and um["roundtrip"]["passed"] == 3
+          and got == [["2500.0", "0.25"], ["500", "12.5"]])
+    check("unit_conversion_bidirectional", ok,
+          f"换算 {len(um['conversions'])} 次、回滚通过 {um['roundtrip']['passed']}；"
+          f"清洗表 {got}（期望 2.5 mg/m3→2500 ug/m3、250 ug/L→0.25 mg/L）")
+
+
+def case_table_with_qc_words(tmp):
+    root = os.path.join(tmp, "disc")
+    inp = os.path.join(root, "input")
+    os.makedirs(inp, exist_ok=True)
+    _csv(os.path.join(inp, "measurements.csv"),
+         ["sample", "qc_flag", "precision", "units", "range_flag"],
+         [["S1", "ok", "0.01", "mg/L", "in"], ["S2", "ok", "0.02", "mg/L", "out"]])
+    json.dump({"fields": {"sample": {"role": "id"}, "value": {"unit": "mg/L"}}, "units": {"value": "mg/L"}},
+              open(os.path.join(inp, "my_dictionary.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    open(os.path.join(inp, "qc_rules.yaml"), "w", encoding="utf-8").write(
+        "metrics:\n  value: {unit: mg/L, bounds: [0, 100]}\nfault_tokens:\n  sentinel: [\"-999\"]\n")
+    open(os.path.join(inp, "workorder.md"), "w", encoding="utf-8").write(
+        "# 工单\n- W1 缺失四态\n- W2 重复记录\n")
+    m = discover_inputs.discover(inp, os.path.join(root, "work"))
+    chosen = {k: os.path.basename(v) for k, v in m["chosen"].items()}
+    ok = (chosen.get("table") == "measurements.csv"
+          and chosen.get("dictionary") == "my_dictionary.json"
+          and chosen.get("metric_rules") == "qc_rules.yaml"
+          and chosen.get("workorder") == "workorder.md")
+    check("discover_table_not_hijacked_by_keywords", ok, f"chosen={chosen}")
+
+
+def case_header_unit_fallback(tmp):
+    t, d, w, o = (os.path.join(tmp, f) for f in ("hu.csv", "hu.json", "huw", "huo"))
+    _csv(t, ["sample", "conc (mg/L)"], [["S1", "1500 µg/L"], ["S2", "2 mg/L"]])
+    json.dump({"fields": {"sample": {"role": "id"}}, "note": "no units declared"},
+              open(d, "w", encoding="utf-8"), ensure_ascii=False)
+    r = clean_pipeline.run(t, w, o, dictionary_path=d)
+    got = [row[1] for row in r["clean_rows"]]
+    ok = (got == ["1.5", "2"] and len(r["unit_records"]["conversions"]) == 1
+          and r["unit_records"]["conversions"][0]["dst_unit"] == "mg/L")
+    check("header_unit_fallback", ok, f"清洗表 {got}（期望 1500 µg/L→1.5 mg/L）")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
@@ -229,6 +288,12 @@ def main():
     case_preamble_blank(tmp)
     print("\n[10] 无 PyYAML 兜底 / 字典 schema 归一")
     case_yaml_and_dict_schema(tmp)
+    print("\n[11] 同量纲双向换算")
+    case_bidirectional_units(tmp)
+    print("\n[12] 输入发现：带 qc/precision 词的表仍判 table")
+    case_table_with_qc_words(tmp)
+    print("\n[13] 表头括号单位兜底")
+    case_header_unit_fallback(tmp)
 
     n_fail = sum(1 for r in RESULTS if not r["pass"])
     print(f"\n结果: {len(RESULTS) - n_fail}/{len(RESULTS)} 通过")

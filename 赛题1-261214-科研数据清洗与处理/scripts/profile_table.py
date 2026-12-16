@@ -250,7 +250,7 @@ _BOUND_KEYS = ("physical_bounds", "bounds", "valid_range", "range", "ranges",
                "物理范围", "合理范围", "允许范围", "valid_bounds")
 _UNIT_KEYS = ("units", "unit", "单位", "量纲")
 _FIELDS_KEYS = ("fields", "columns", "variables", "field_definitions",
-                "字段", "字段定义", "指标")
+                "metrics", "indicators", "字段", "字段定义", "指标")
 
 
 def _as_bound(v):
@@ -311,7 +311,8 @@ def normalize_dictionary(dictionary) -> dict:
         elif isinstance(v, list):
             for item in v:
                 if isinstance(item, dict):
-                    name = item.get("name") or item.get("field") or item.get("column") or item.get("key")
+                    name = (item.get("name") or item.get("field") or item.get("column")
+                            or item.get("key") or item.get("metric") or item.get("variable"))
                     if name:
                         specs[str(name)] = item
     for name, spec in specs.items():
@@ -387,9 +388,43 @@ def normalize_dictionary(dictionary) -> dict:
     return out
 
 
+_RULE_ITEM_NAME_KEYS = ("name", "metric", "field", "column", "variable", "indicator", "id", "key")
+_RULE_ITEM_BOUND_KEYS = ("bounds", "physical_bounds", "valid_bounds", "valid_range", "range",
+                         "limits", "limit", "允许范围", "物理范围", "合理范围")
+_RULE_ITEM_UNIT_KEYS = ("unit", "units", "单位", "量纲")
+
+
 def _metric_items(metric_rules: dict) -> dict:
-    m = metric_rules.get("metrics") if isinstance(metric_rules, dict) else None
-    return m if isinstance(m, dict) else {}
+    """把指标规则里的逐指标配置归一成 {指标名: 配置}。
+
+    兼容三种写法：metrics 为 dict、metrics 为 [ {name, unit, bounds...} ] 列表，
+    或顶层直接以指标名为键（无 metrics 包裹）。"""
+    if not isinstance(metric_rules, dict):
+        return {}
+    raw = None
+    for k in ("metrics", "indicators", "variables", "fields", "指标"):
+        if k in metric_rules and isinstance(metric_rules[k], (dict, list)):
+            raw = metric_rules[k]
+            break
+    out: dict = {}
+    if isinstance(raw, dict):
+        return {str(k): v for k, v in raw.items()}
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                name = next((item.get(k) for k in _RULE_ITEM_NAME_KEYS if item.get(k)), None)
+                if name:
+                    out[str(name)] = item
+        if out:
+            return out
+    skip = {"units", "bounds", "qc_rules", "fault_tokens", "missing_tokens", "special_tokens",
+            "qc_tokens", "tokens", "precision", "version", "default_unit", "notes", "note"}
+    for k, v in metric_rules.items():
+        if k in skip or not isinstance(v, dict):
+            continue
+        if any(kk in v for kk in _RULE_ITEM_UNIT_KEYS + _RULE_ITEM_BOUND_KEYS + ("min", "max")):
+            out[str(k)] = v
+    return out
 
 
 def collect_bounds(dictionary, metric_rules: dict) -> dict:
@@ -397,7 +432,12 @@ def collect_bounds(dictionary, metric_rules: dict) -> dict:
     bounds: dict[str, list] = {}
     for k, v in _metric_items(metric_rules or {}).items():
         if isinstance(v, dict):
-            b = _as_bound(v.get("bounds") or v.get("range") or v.get("valid_range"))
+            b = None
+            for bk in _RULE_ITEM_BOUND_KEYS:
+                if bk in v:
+                    b = _as_bound(v.get(bk))
+                    if b:
+                        break
             if not b and ("min" in v or "max" in v):
                 b = _as_bound([v.get("min"), v.get("max")])
             if b:
@@ -415,8 +455,12 @@ def collect_bounds(dictionary, metric_rules: dict) -> dict:
 def collect_units(dictionary, metric_rules: dict) -> dict:
     units: dict[str, str] = {}
     for k, v in _metric_items(metric_rules or {}).items():
-        if isinstance(v, dict) and isinstance(v.get("unit"), str) and v["unit"].strip():
-            units.setdefault(str(k), v["unit"].strip())
+        if isinstance(v, dict):
+            for uk in _RULE_ITEM_UNIT_KEYS:
+                uv = v.get(uk)
+                if isinstance(uv, str) and uv.strip():
+                    units.setdefault(str(k), uv.strip())
+                    break
     for k, v in ((metric_rules or {}).get("units") or {}).items():
         if isinstance(v, str) and v.strip():
             units.setdefault(k, v.strip())

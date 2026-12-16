@@ -319,7 +319,7 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
                       f"若下游需要保留实验重复，将 R01 的 action 改为 flag_only 即可，行数回到 {raw - accounting.get('n_trailing_duplicate_rows', 0)}。",
             "impact": "行数", "resolved": False,
         })
-    if unit_map and not unit_map.get("conversions"):
+    if unit_map and not unit_map.get("conversions") and not unit_map.get("refused"):
         uncertainty.append({
             "item": "unit_conversion",
             "detail": "本案例未出现跨单位单元格；换算与回滚逻辑已实现但未被数据触发，"
@@ -329,7 +329,9 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     if unit_map and unit_map.get("refused"):
         uncertainty.append({
             "item": "unit_refused",
-            "detail": f"{len(unit_map['refused'])} 个单元格的单位未登记换算关系，已保留原值并标记。",
+            "detail": (f"{len(unit_map['refused'])} 个单元格的单位未换算（未登记/跨量纲/目标单位未声明）："
+                       "清洗表保留数值并去掉单位后缀（保持数值列可进统计），原值与单位登记在"
+                       " unit_mapping.refused 与 change_log，不做静默尺度变换。"),
             "impact": "值未换算", "resolved": False,
         })
     profile_fields = {pf.get("field"): pf for pf in (profile.get("fields") or []) if isinstance(pf, dict)}
@@ -504,8 +506,12 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
              f"最大绝对误差 {(unit_map or {}).get('roundtrip', {}).get('max_abs_error', 0)}。")
     L.append("- 映射表见 `unit_mapping.json`（`src_unit / dst_unit / factor / inverse`），"
              "乘回 `inverse` 可还原原值。")
+    if unit_map and unit_map.get("refused"):
+        L.append(f"- 单位未换算（拒绝）**{len(unit_map['refused'])}** 个单元格："
+                 "清洗表保留数值并去除后缀（数值列可继续做统计），原值与原因逐条登记在 "
+                 "`unit_mapping.json#refused` 与 `change_log.csv`（不静默改尺度）。")
     if not conversions:
-        L.append("- 本案例数据未出现单位后缀差异，换算分支未被触发（已在不确定项中说明）。")
+        L.append("- 本案例数据未出现可换算的单位后缀差异，换算分支未被触发（已在不确定项中说明）。")
     L.append(f"- 日期/时间归一（ISO 8601，保留原时区、不假设时区）：改动 **{date_converted}** 个单元格；"
              f"因日/月顺序有歧义或非法而保留原文 **{len(date_refused)}** 个。")
     if date_refused:
