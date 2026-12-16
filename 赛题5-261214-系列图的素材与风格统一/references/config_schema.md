@@ -36,6 +36,24 @@
 - `style_rules`：可被人和脚本共同引用的规则 ID；`build_series.py` 按 S1–S4 实现。
 - `uncertainty`：色板不足、字体未指定、素材冲突等，必须写明，不允许静默补齐后当作真值。
 
+### `object_style`（对象级样式表）
+
+```json
+{
+  "cell": {
+    "token": "#3366cc",
+    "token_name": "primary",
+    "shape_rule": "沿用输入图稿中该对象的形状；不为统一而改形",
+    "font_role": "title",
+    "stroke_role": "stroke.width",
+    "locator_rule": "<figure>#object:cell"
+  }
+}
+```
+
+对象级样式表与 `asset_mapping` 的键必须一致；新增图稿时按对象名查这张表，
+不必重新推断颜色/形状。它与 `style_rules` 的关系：全局规则管"怎么统一"，对象表管"每个对象用什么"。
+
 ### 降级规则
 
 | 缺失项 | 降级 | 是否写 uncertainty |
@@ -93,5 +111,7 @@
 }
 ```
 
-`contract_adapter.py` 会动态补齐 `case_id` 与契约字段；`_contract_report.json` 中的
-`defaulted_by_type` 必须被真实值替换，`missing` 非空时 `status` 不得为 `success`。
+`contract_adapter.py` 会动态补齐 `case_id` 与契约字段，匹配顺序为：精确名 → 别名 →
+语义关键词（figure/image/svg、asset/material/mapping、style/token/theme/visual、
+preserv/retain/content 等）。`_contract_report.json` 中的 `defaulted_by_type` 必须被
+真实值替换，`missing` 非空时 `status` 不得为 `success`。
