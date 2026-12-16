@@ -98,32 +98,147 @@ def read_any_table(path: str) -> dict:
     raise RuntimeError(f"不支持的表文件类型: {ext or '<无扩展名>'}")
 
 
+def _sqlite_tables(cur) -> list[dict]:
+    names = [r[0] for r in cur.execute(
+        "SELECT name FROM sqlite_master WHERE type IN ('table','view') "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()]
+    tables = []
+    for n in names:
+        try:
+            cols = [{"name": r[1], "type": r[2], "pk": bool(r[5])}
+                    for r in cur.execute(f'PRAGMA table_info("{n}")').fetchall()]
+        except sqlite3.Error:
+            cols = []
+        try:
+            cnt = int(cur.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0])
+        except sqlite3.Error:
+            cnt = -1
+        tables.append({"table": n, "rows": cnt, "columns": cols})
+    return tables
+
+
+def _attach_aux_limits(cur, tables: list[dict], main_header: list[str]) -> tuple[dict, list[dict]]:
+    """识别辅助 QC/限值表：含 lower/upper/unit 数值列且键值能对应主表字段名。
+
+    返回 (limits_by_column, auxiliary_summary)。不修改任何数据，只把辅助表的
+    上下限/单位作为字段约束交给清洗阶段记录/使用。
+    """
+    limits: dict[str, dict] = {}
+    aux_summary = []
+    norm = {_norm_key(c): c for c in main_header}
+
+    def _find_named(cols, keys):
+        for c in cols:
+            nm = _norm_key(c["name"])
+            if any(k == nm or k in nm for k in keys):
+                return c["name"]
+        return None
+
+    for t in tables:
+        cols = t.get("columns") or []
+        if not cols:
+            continue
+        lowcol = _find_named(cols, ("lower", "lowerlimit", "min", "lo", "lcl", "下限"))
+        upcol = _find_named(cols, ("upper", "upperlimit", "max", "hi", "ucl", "上限"))
+        unitcol = _find_named(cols, ("unit", "units", "单位"))
+        if not (lowcol and upcol):
+            continue
+        try:
+            sample_rows = cur.execute(f'SELECT * FROM "{t["table"]}" LIMIT 200').fetchall()
+        except sqlite3.Error:
+            continue
+        colnames = [d[0] for d in cur.description]
+        idx = {name: colnames.index(name) for name in colnames}
+        key_cols = [c for c in colnames if c not in (lowcol, upcol, unitcol)]
+        matched = {}
+        for kr in sample_rows:
+            for kc in key_cols:
+                val = kr[idx[kc]]
+                if val is None:
+                    continue
+                m = norm.get(_norm_key(str(val)))
+                if m and m not in matched:
+                    lo = kr[idx[lowcol]]
+                    hi = kr[idx[upcol]]
+                    u = kr[idx[unitcol]] if unitcol else None
+                    matched[m] = {"lower": fnum(lo), "upper": fnum(hi),
+                                  "unit": str(u) if u is not None else None,
+                                  "source_table": t["table"], "key": str(val)}
+                    break
+        if matched:
+            limits.update(matched)
+            aux_summary.append({"table": t["table"], "rows": t.get("rows"),
+                                "columns": [c["name"] for c in cols],
+                                "matched_columns": sorted(matched),
+                                "role": "qc_limits_or_lookup"})
+        else:
+            aux_summary.append({"table": t["table"], "rows": t.get("rows"),
+                                "columns": [c["name"] for c in cols], "role": "auxiliary_unlinked"})
+    return limits, aux_summary
+
+
 def read_sqlite(path: str) -> dict:
-    """只读打开 SQLite，列目录并选行数最多的表（多表写进 meta 供人工确认）。"""
+    """只读打开 SQLite：列全库表/字段类型，选主表，并识别辅助 QC 限值表。
+
+    输出 meta.db_profile 供审计（表清单、行数、字段类型、所选表、辅助表与 SQL）。
+    """
     uri = "file:" + os.path.abspath(path).replace("\\", "/") + "?mode=ro"
     con = sqlite3.connect(uri, uri=True)
     try:
         cur = con.cursor()
-        names = [r[0] for r in cur.execute(
-            "SELECT name FROM sqlite_master WHERE type IN ('table','view') "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()]
-        info = []
-        for n in names:
-            try:
-                cnt = cur.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0]
-            except sqlite3.Error:
-                cnt = -1
-            info.append({"table": n, "rows": int(cnt)})
-        if not info:
+        tables = _sqlite_tables(cur)
+        if not tables:
             raise RuntimeError("SQLite 数据库里没有可读的表/视图")
-        chosen = sorted(info, key=lambda x: (-x["rows"], x["table"]))[0]["table"]
+        # 选主表：优先有最多行数的表；空的表/视图不会成为主表
+        chosen_t = sorted(tables, key=lambda x: (-x["rows"], x["table"]))[0]
+        chosen = chosen_t["table"]
         cur.execute(f'SELECT * FROM "{chosen}"')
         header = [d[0] for d in cur.description]
         raw_rows = cur.fetchall()
         rows = [["" if v is None else str(v) for v in r] for r in raw_rows]
+        limits, aux = _attach_aux_limits(cur, [t for t in tables if t["table"] != chosen], header)
+        if not aux:
+            # 主表自身也可能带 lower/upper 列，不做猜测
+            aux = []
         meta = {
             "path": os.path.abspath(path), "ext": ".sqlite", "sha256": cl.sha256(path),
-            "bytes": os.path.getsize(path), "tables": info, "table_chosen": chosen,
+            "bytes": os.path.getsize(path), "tables": [{"table": t["table"], "rows": t["rows"]} for t in tables],
+            "table_chosen": chosen,
+            "db_profile": {"path": os.path.abspath(path), "tables": tables,
+                           "table_chosen": chosen, "auxiliary": aux,
+                           "sql_used": [f'SELECT * FROM "{chosen}"']},
+            "db_qc_limits": limits,
+            "encoding": "sqlite-utf8", "header_line": 1, "preamble": [],
+            "blank_rows_skipped": [], "null_to_blank": True,
+        }
+        return {"header": header, "rows": rows, "meta": meta,
+                "line_numbers": list(range(1, len(rows) + 1))}
+    finally:
+        con.close()
+
+
+def query_sqlite(path: str, sql: str) -> dict:
+    """只读执行任务给出的 SELECT 查询，把结果作为表格返回（记录 SQL 供来源定位）。"""
+    uri = "file:" + os.path.abspath(path).replace("\\", "/") + "?mode=ro"
+    low = sql.strip().lower()
+    if not (low.startswith("select") or low.startswith("with") or low.startswith("pragma")):
+        raise ValueError("只允许只读 SELECT/WITH 查询，拒绝写入/管理语句")
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        cur = con.cursor()
+        cur.execute(sql)
+        header = [d[0] for d in cur.description] if cur.description else []
+        raw_rows = cur.fetchall()
+        rows = [["" if v is None else str(v) for v in r] for r in raw_rows]
+        tables = _sqlite_tables(cur)
+        chosen = "custom_query"
+        meta = {
+            "path": os.path.abspath(path), "ext": ".sqlite", "sha256": cl.sha256(path),
+            "bytes": os.path.getsize(path), "tables": [{"table": t["table"], "rows": t["rows"]} for t in tables],
+            "table_chosen": chosen,
+            "db_profile": {"path": os.path.abspath(path), "tables": tables,
+                           "table_chosen": chosen, "auxiliary": [], "sql_used": [sql],
+                           "custom_query": True},
             "encoding": "sqlite-utf8", "header_line": 1, "preamble": [],
             "blank_rows_skipped": [], "null_to_blank": True,
         }
@@ -345,9 +460,29 @@ def _looks_numeric(rows: list[list[str]], j: int) -> bool:
 
 
 def clean_dataset(table_path: str, dictionary: dict, table_label: str | None = None,
-                  duplicate_policy: str = "drop_exact") -> dict:
+                  duplicate_policy: str = "drop_exact", table_override: dict | None = None) -> dict:
     """按字典清洗表格并逐格留痕。返回清洗结果 + 大量审计字段。"""
-    tbl = read_any_table(table_path)
+    tbl = table_override if table_override is not None else read_any_table(table_path)
+    # 数据库辅助表提供字段单位/QC 限值：只补充字典缺失项并记录来源，不改任何原始值
+    _db_lim = (tbl.get("meta") or {}).get("db_qc_limits") or {}
+    if _db_lim:
+        dictionary = dict(dictionary or {})
+        dictionary["units"] = dict(dictionary.get("units") or {})
+        dictionary["bounds"] = {k: list(v) for k, v in (dictionary.get("bounds") or {}).items()}
+        dictionary["notes"] = list(dictionary.get("notes") or [])
+        _matched = []
+        for _mcol, _spec in _db_lim.items():
+            if _spec.get("unit") and not _dictionary_for_col(dictionary, _mcol)[0]:
+                dictionary["units"][_mcol] = _spec["unit"]
+            if _spec.get("lower") is not None and _spec.get("upper") is not None \
+                    and not _dictionary_for_col(dictionary, _mcol)[1]:
+                dictionary["bounds"][_mcol] = [float(_spec["lower"]), float(_spec["upper"])]
+            _matched.append(f"{_mcol}[{_spec.get('lower')},{_spec.get('upper')}] {_spec.get('unit') or ''}".strip())
+        dictionary["db_units_bounds"] = _db_lim
+        dictionary["notes"] = [n for n in dictionary["notes"] if not str(n).startswith("未提供数据字典")]
+        dictionary["notes"].append(
+            "数据库辅助表提供字段单位/QC 限值：" +
+            "；".join(_matched) + "；已作为字段单位/物理可行域参与清洗（无独立字典文件）")
     header = [cl.strip_text(h) for h in tbl["header"]]
     rows = tbl["rows"]
     line_numbers = tbl.get("line_numbers") or list(range(2, len(rows) + 2))
@@ -872,7 +1007,7 @@ def holm_adjust(pvals: list[float]) -> list[float]:
         p = pvals[i] if pvals[i] is not None else 1.0
         val = min(1.0, (m - rank) * p)
         running = max(running, val)
-        adj[i] = round(min(1.0, running), 12)
+        adj[i] = min(1.0, running)
     return adj
 
 
@@ -940,11 +1075,52 @@ def _cardinality(clean: dict, col: str) -> tuple[int, float]:
     return (len(set(map(str, vals))), len(vals) / max(1, n))
 
 
+DESC_WORDS = ("描述统计", "描述性统计", "概括", "汇总", "数据质量", "质量检查", "清洗", "缺失值", "异常值",
+              "重复记录", "分布", "基本统计", "统计描述", "exploratory", "descriptive", "summary",
+              "summarize", "data quality", "missing", "outlier", "duplicate", "distribution", "profile")
+INFER_WORDS = ("检验", "差异", "比较", "显著", "相关", "关联", "关系", "影响", "预测", "回归", "效应",
+               "置信区间", "高于", "低于", "不同", "分组", "组间", "配对", "列联", "卡方",
+               "test", "compare", "difference", "significant", "correlation", "association",
+               "relationship", "effect", "confidence interval", "predict", "regression", "group")
+GROUP_WORDS_EXT = ("组间", "两组", "三组", "多组", "不同", "差异", "比较", "分组", "品种", "种类",
+                   "类别", "类型", "species", "class", "group", "between", "compare", "difference",
+                   "anova", "cultivar", "treatment")
+CORR_WORDS_EXT = ("相关", "关联", "关系", "线性", "趋势", "correlation", "relationship",
+                  "association", "pearson", "spearman", "correlate")
+PAIRED_WORDS_EXT = ("配对", "前后", "治疗前", "治疗后", "同一", "自身对照", "pre", "post",
+                    "before", "after", "paired", "repeated measure", "baseline")
+CAT_WORDS_EXT = ("列联", "卡方", "分类变量", "频率", "占比", "比例", "构成", "交叉表",
+                  "contingency", "chi-square", "chi square", "fisher", "proportion", "cross-tab")
+REG_WORDS_EXT = ("回归", "预测", "解释变异", "解释力度", "影响因素", "贡献", "线性模型", "建模",
+                 "regression", "predict", "ols", "linear model", "determinants", "influence")
+ONE_WORDS_EXT = ("参考值", "标准值", "目标值", "已知均值", "是否等于", "是否高于", "是否低于",
+                 "单样本", "one-sample", "one sample", "reference value", "mu0")
+
+
+def _kw_hit(text: str, words) -> bool:
+    """关键词命中：中文按子串；纯 ASCII 词按词边界匹配（避免 'pre' 命中 'compressive'）。"""
+    for w in words:
+        wl = str(w).lower()
+        if not wl:
+            continue
+        if all(ord(ch) < 128 for ch in wl):
+            if re.search(r"(?<![a-z0-9_])" + re.escape(wl) + r"(?![a-z0-9_])", text):
+                return True
+        elif wl in text:
+            return True
+    return False
+
+
 def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = None,
                   spec_override: dict | None = None) -> dict:
-    """根据显式 spec / case 字段 / 任务说明 + 数据形态识别设计。"""
+    """根据显式 spec / case 字段 / 任务说明 + 数据形态识别设计。
+
+    先判断任务意图：只要"描述/清洗/概括"且没有任何推断/比较/关联/回归语义时，不强行做推断
+    （返回 descriptive_only，status=partial 并说明）；有推断语义才按配对→分组→列联→回归/相关选设计。
+    """
     case_dict = case_dict or {}
     task = (task_text or "").lower()
+    task_present = bool(task.strip())
     cols = clean["header"]
     dic = clean["dictionary"]
     numeric_cols = [c for c in cols if clean["col_types"][c] == "numeric"]
@@ -976,7 +1152,9 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
             "paired": "paired", "paired_t": "paired", "paired_test": "paired",
             "correlation": "correlation", "association": "correlation", "corr": "correlation",
             "categorical": "categorical_association", "chi_square": "categorical_association",
-            "descriptive": "descriptive_only",
+            "regression": "regression", "linear_regression": "regression", "ols": "regression",
+            "one_sample": "one_sample", "one-sample": "one_sample", "one_sample_t": "one_sample",
+            "descriptive": "descriptive_only", "descriptive_only": "descriptive_only",
         }
         typ = typ_map.get(typ, typ)
         gcol = _find_col(cols, explicit.get("group_col") or explicit.get("group") or "")
@@ -984,22 +1162,45 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
                          explicit.get("value") or explicit.get("target") or "")
         xcol = _find_col(cols, explicit.get("x") or explicit.get("predictor") or "")
         ycol = _find_col(cols, explicit.get("y") or explicit.get("outcome") or explicit.get("target") or "")
-        return {"type": typ, "group_col": gcol, "value_col": vcol,
-                "x": xcol, "y": ycol,
-                "approach": "explicit_spec", "rationale": "按 case/spec 显式声明的设计选择方法"}
+        design = {"type": typ, "group_col": gcol, "value_col": vcol,
+                  "x": xcol, "y": ycol,
+                  "approach": "explicit_spec", "rationale": "按 case/spec 显式声明的设计选择方法"}
+        if typ == "regression":
+            preds = explicit.get("predictors") or explicit.get("x") or []
+            if isinstance(preds, str):
+                preds = [preds]
+            pcols = []
+            for pd in preds:
+                pc = _find_col(cols, pd)
+                if pc and pc not in pcols:
+                    pcols.append(pc)
+            if not pcols:
+                pcols = [c for c in numeric_cols if c != (ycol or vcol)]
+            design["predictors"] = pcols
+            design["x"] = pcols
+            design["y"] = ycol or vcol
+        if typ == "one_sample":
+            design["value_col"] = vcol or ycol or (numeric_cols[0] if numeric_cols else None)
+            mu0 = explicit.get("mu0") if explicit.get("mu0") is not None else explicit.get("mu")
+            try:
+                design["mu0"] = float(mu0) if mu0 is not None else 0.0
+            except (TypeError, ValueError):
+                design["mu0"] = 0.0
+            design["alternative"] = str(explicit.get("alternative") or "two-sided")
+            design["y"] = design["value_col"]
+        if typ == "descriptive_only":
+            design["rationale"] = "显式声明仅做描述统计/清洗"
+        return design
 
-    # 2) 任务是否显式指定了字段（例如 "比较 species 组的 petal_length"）
+    # 2) 字段评分
     def score_group_col(c):
-        if clean["col_types"][c] != "category" and not col_in_task(c):
-            # 数值型低基数也允许：如 wine 的 class=1/2/3
-            pass
         k, cover = _cardinality(clean, c)
         if k < 2 or k > 12 or cover < 0.7:
             return -1e9
         if clean["col_types"][c] == "numeric":
             vals = [r[c] for r in clean["records"] if isinstance(r[c], (int, float))]
             if vals and not all(abs(v - round(v)) < 1e-9 for v in vals[:200]):
-                return -1e9          # 连续数值不作分组
+                return -1e9
             if not (role_of(c) in ROLE_GROUP or col_in_task(c) or any(h in c.lower() for h in GROUP_NAME_HINTS)):
                 return -1e9
         s = 0.0
@@ -1040,12 +1241,47 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
     value_scores.sort(reverse=True)
     best_val_score, best_val = value_scores[0] if value_scores else (-1e9, None)
 
-    has_group_word = any(w in task for w in GROUP_WORDS)
-    has_corr_word = any(w in task for w in CORR_WORDS)
-    has_paired_word = any(w in task for w in PAIRED_WORDS)
-    has_cat_word = any(w in task for w in CATASSOC_WORDS)
+    # 先去掉明确否定的子句（"不要求推断检验/不做比较"），避免把否定词当成推断意图
+    task_kw = re.sub(r"(?:不要求|不需要|无需|无须|不做|不用|不必)[^。；;，,\n]*", " ", task)
+    has_group_word = _kw_hit(task_kw, GROUP_WORDS) or _kw_hit(task_kw, GROUP_WORDS_EXT)
+    has_corr_word = _kw_hit(task_kw, CORR_WORDS) or _kw_hit(task_kw, CORR_WORDS_EXT)
+    has_paired_word = _kw_hit(task_kw, PAIRED_WORDS) or _kw_hit(task_kw, PAIRED_WORDS_EXT)
+    has_cat_word = _kw_hit(task_kw, CATASSOC_WORDS) or _kw_hit(task_kw, CAT_WORDS_EXT)
+    has_reg_word = _kw_hit(task_kw, REG_WORDS_EXT)
+    has_one_word = _kw_hit(task_kw, ONE_WORDS_EXT)
 
-    # 3) 配对：两个数值列 + 配对词
+    has_desc_word = _kw_hit(task_kw, DESC_WORDS)
+    has_infer_word = _kw_hit(task_kw, INFER_WORDS) or has_group_word or has_corr_word \
+        or has_paired_word or has_cat_word or has_reg_word or has_one_word
+
+    # 3) 任务只要求描述/清洗：不替用户做未经要求的推断
+    if task_present and has_desc_word and not has_infer_word:
+        return {"type": "descriptive_only", "approach": "task_intent_descriptive",
+                "rationale": "任务说明只要求描述统计/数据质量/清洗汇总，未要求组间比较、关联或检验；"
+                             "仅输出描述统计与质量证据（不强行做推断）"}
+
+    # 4) 单样本参考值（仅当任务提到参考值/one-sample 且能解析出 mu0）
+    if has_one_word and best_val:
+        mu0 = None
+        m = re.search(r"(?:参考值|标准值|目标值|已知均值|mu0|reference)\s*(?:=|为|是|:|：)?\s*([-+]?\d+(?:\.\d+)?)", task)
+        if m:
+            mu0 = float(m.group(1))
+        if mu0 is None:
+            for key in ("mu0", "reference_value", "target_value"):
+                if isinstance(case_dict.get(key), (int, float)):
+                    mu0 = float(case_dict[key])
+                    break
+        if mu0 is not None:
+            alt = "two-sided"
+            if _kw_hit(task, ("高于", "greater", "大于")):
+                alt = "greater"
+            elif _kw_hit(task, ("低于", "less", "小于")):
+                alt = "less"
+            return {"type": "one_sample", "value_col": best_val, "y": best_val, "mu0": mu0,
+                    "alternative": alt, "approach": "task_text+data",
+                    "rationale": f"单样本与参考值 μ0={mu0} 比较；按分布前提选单样本 t 或 Wilcoxon 符号秩"}
+
+    # 5) 配对：两个数值列 + 配对词
     if has_paired_word and len(numeric_cols) >= 2:
         named = [c for c in numeric_cols if col_in_task(c)]
         if len(named) >= 2:
@@ -1054,7 +1290,7 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
         return {"type": "paired", "x": numeric_cols[0], "y": numeric_cols[1],
                 "approach": "task_text+data", "rationale": "任务含配对关键词，取前两个数值列为配对测量"}
 
-    # 4) 分组比较：有分组列 +（任务含组词 或 字典角色=group 或 分组列被点名）
+    # 6) 分组比较：有分组列 +（任务含组词 或 字典角色=group 或 分组列被点名）
     group_evidence = (has_group_word or role_of(best_group or "") in ROLE_GROUP
                       or (best_group and col_in_task(best_group)))
     if best_group and best_val and group_evidence and best_group_score >= 3:
@@ -1066,16 +1302,33 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
                               f"观测指标 {best_val} 为连续数值 → "
                               f"{'两组独立比较' if k == 2 else '多组独立比较'}设计")}
 
-    # 5) 分类关联
+    # 7) 分类关联
     if has_cat_word:
         cats = [c for c in cols if clean["col_types"][c] == "category"]
         if len(cats) >= 2:
             named = [c for c in cats if col_in_task(c)]
             use = (named + [c for c in cats if c not in named])[:2]
             return {"type": "categorical_association", "x": use[0], "y": use[1],
-                    "approach": "task_text+data", "rationale": "两个分类变量 + 列联/卡方关键词 → 列联表关联强度"}
+                    "approach": "task_text+data", "rationale": "分类变量 + 列联/卡方关键词 → 列联表关联强度"}
 
-    # 6) 相关：两个数值列 +（相关词 或 字典 target_metric + 其它数值列）
+    # 8) 回归（任务明确要求回归/预测/解释变异/影响因素）
+    if has_reg_word and best_val and best_val_score >= 3 and len(numeric_cols) >= 2:
+        preds = []
+        for c in numeric_cols:
+            if c == best_val:
+                continue
+            k_c, _ = _cardinality(clean, c)
+            if k_c <= 12 and all(isinstance(r.get(c), (int, float)) and abs(r[c] - round(r[c])) < 1e-9
+                                 for r in clean["records"] if isinstance(r.get(c), (int, float))):
+                continue  # 低基数整数列（如 class=1/2/3）不作为连续预测变量
+            preds.append(c)
+        if preds:
+            return {"type": "regression", "predictors": preds, "x": preds, "y": best_val,
+                    "approach": "task_text+data",
+                    "rationale": (f"任务含回归/预测/影响因素语义，目标变量 {best_val}，"
+                                  f"连续预测变量 {preds} → 多元线性回归（OLS），并做残差与共线性诊断")}
+
+    # 9) 相关：两个数值列 +（相关词 或 字典 target_metric + 其它数值列）
     if len(numeric_cols) >= 2 and (has_corr_word or any(role_of(c) in ROLE_TARGET for c in numeric_cols)):
         target = best_val
         named = [c for c in numeric_cols if c != target and col_in_task(c)]
@@ -1084,9 +1337,10 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
             return {"type": "correlation", "x": xcol, "y": target,
                     "approach": "task_text+data",
                     "rationale": (f"两个连续变量 {xcol} 与 {target} 的关联问题；"
-                                  f"先做分布/异常/线性检查，再在 Pearson 与 Spearman 间按前提选择")}
+                                  f"先做分布/异常/线性检查，再在 Pearson 与 Spearman 间按前提选择；"
+                                  f"其余数值变量见补充相关矩阵")}
 
-    # 7) 退化：仅描述
+    # 10) 退化：仅描述
     return {"type": "descriptive_only",
             "approach": "fallback",
             "rationale": "未识别到明确的组间/配对/相关设计；仅给出描述统计与前提记录，不做未经设计的推断"}
@@ -1969,6 +2223,494 @@ def analyze_categorical_assoc(clean: dict, design: dict) -> dict:
     return res
 
 
+# ============================================================ 回归 / 单样本 / 补充分析
+
+def _ols_design(x: np.ndarray, y: np.ndarray, n: int, k: int) -> dict:
+    X = np.column_stack([np.ones(n), x])
+    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    fitted = X @ beta
+    resid = y - fitted
+    sse = float((resid ** 2).sum())
+    sst = float(((y - y.mean()) ** 2).sum())
+    ssr = sst - sse
+    r2 = 1 - sse / sst if sst > 0 else 0.0
+    adj = 1 - (1 - r2) * (n - 1) / (n - k - 1) if n - k - 1 > 0 else None
+    sigma2 = sse / (n - k - 1) if n - k - 1 > 0 else float("nan")
+    try:
+        cov = sigma2 * np.linalg.inv(X.T @ X)
+        se = np.sqrt(np.diag(cov))
+    except np.linalg.LinAlgError:
+        se = np.full(k + 1, np.nan)
+    f_stat = (ssr / k) / (sse / (n - k - 1)) if (k > 0 and n - k - 1 > 0 and sse > 0) else float("nan")
+    p_f = float(stats.f.sf(f_stat, k, n - k - 1)) if np.isfinite(f_stat) else float("nan")
+    return {"X": X, "beta": beta, "se": se, "fitted": fitted, "resid": resid,
+            "sse": sse, "sst": sst, "ssr": ssr, "r2": r2, "adj_r2": adj,
+            "sigma2": sigma2, "F": f_stat, "p_F": p_f, "df1": k, "df2": n - k - 1}
+
+
+def analyze_regression(clean: dict, design: dict) -> dict:
+    ycol = design.get("y")
+    preds = design.get("predictors")
+    if isinstance(preds, str):
+        preds = [preds]
+    preds = list(preds or ([design.get("x")] if isinstance(design.get("x"), str) else (design.get("x") or [])))
+    preds = [c for c in preds if c and c != ycol and c in clean["header"]]
+    res: dict = {"design": "regression", "y": ycol, "predictors": preds,
+                 "x": preds[0] if len(preds) == 1 else preds, "assumptions": {},
+                 "warnings": [], "units": {c: _dictionary_for_col(clean["dictionary"], c)[0]
+                                           for c in ([ycol] + preds)}}
+    rows_x, rows_y = [], []
+    excluded = 0
+    for r in clean["records"]:
+        vals = [r.get(c) for c in preds]
+        yv = r.get(ycol)
+        if isinstance(yv, (int, float)) and all(isinstance(v, (int, float)) for v in vals):
+            rows_y.append(float(yv))
+            rows_x.append([float(v) for v in vals])
+        else:
+            excluded += 1
+    n, k = len(rows_y), len(preds)
+    res["n"] = n
+    res["n_excluded_incomplete"] = excluded
+    res["n_predictors"] = k
+    if k == 0 or ycol is None:
+        res["status"] = "failed"
+        res["warnings"].append("未指定目标变量或连续预测变量，无法建立回归模型")
+        res["test"] = {"name": "not_tested", "reason": "缺少变量"}
+        res["effect_size"] = {"type": "r_squared", "value": None}
+        res["confidence_interval"] = {"estimate": None, "lower": None, "upper": None}
+        return res
+    if n < k + 3:
+        res["status"] = "partial"
+        res["warnings"].append(f"完整观测 n={n} 相对预测变量数 k={k} 过少，模型自由度不足，仅可作探索")
+        res["test"] = {"name": "not_tested", "reason": "样本量不足"}
+        res["effect_size"] = {"type": "r_squared", "value": None}
+        res["confidence_interval"] = {"estimate": None, "lower": None, "upper": None}
+        return res
+    x = np.asarray(rows_x, dtype=float)
+    y = np.asarray(rows_y, dtype=float)
+    if np.ptp(y) == 0:
+        res["status"] = "failed"
+        res["warnings"].append("目标变量方差为零（常数），回归不可定义")
+        res["test"] = {"name": "not_tested", "reason": "方差为零"}
+        res["effect_size"] = {"type": "r_squared", "value": None}
+        res["confidence_interval"] = {"estimate": None, "lower": None, "upper": None}
+        return res
+    if np.linalg.matrix_rank(np.column_stack([np.ones(n), x])) < k + 1:
+        res["status"] = "partial"
+        res["warnings"].append("预测变量完全共线（设计矩阵秩亏），无法唯一估计回归系数")
+        res["test"] = {"name": "not_tested", "reason": "设计矩阵秩亏"}
+        res["effect_size"] = {"type": "r_squared", "value": None}
+        res["confidence_interval"] = {"estimate": None, "lower": None, "upper": None}
+        return res
+
+    fit = _ols_design(x, y, n, k)
+    tcrit = float(stats.t.ppf(0.975, fit["df2"]))
+    coeffs = []
+    # 标准化系数（连续变量）
+    sd_y = float(np.std(y, ddof=1))
+    for j, c in enumerate(preds):
+        b = float(fit["beta"][j + 1])
+        se = float(fit["se"][j + 1])
+        tv = b / se if se and np.isfinite(se) and se > 0 else float("nan")
+        pv = float(2 * stats.t.sf(abs(tv), fit["df2"])) if np.isfinite(tv) else float("nan")
+        sd_x = float(np.std(x[:, j], ddof=1))
+        coeffs.append({"term": c, "estimate": fnum(b), "std_error": fnum(se),
+                       "statistic": fnum(tv), "p_value": fnum(pv),
+                       "ci_lower": fnum(b - tcrit * se), "ci_upper": fnum(b + tcrit * se),
+                       "standardized_beta": fnum(b * sd_x / sd_y) if sd_y > 0 else None})
+    # 截距
+    b0, se0 = float(fit["beta"][0]), float(fit["se"][0])
+    coeffs.insert(0, {"term": "(intercept)", "estimate": fnum(b0), "std_error": fnum(se0),
+                      "statistic": fnum(b0 / se0) if se0 and se0 > 0 else None,
+                      "p_value": fnum(float(2 * stats.t.sf(abs(b0 / se0), fit["df2"])))
+                      if se0 and se0 > 0 else None,
+                      "ci_lower": fnum(b0 - tcrit * se0), "ci_upper": fnum(b0 + tcrit * se0),
+                      "standardized_beta": None})
+    # 标准化 beta 的 p 值/CI 同原系数 t 检验（标准化不改变 t）
+    r2 = float(fit["r2"])
+    adj_r2 = fnum(fit["adj_r2"])
+    f_stat, p_f = fnum(fit["F"]), fnum(fit["p_F"])
+    rmse = fnum(math.sqrt(fit["sse"] / n)) if n > 0 else None
+
+    # 残差诊断
+    resid = fit["resid"]
+    sh = normality_check(resid)
+    # Breusch-Pagan LM：e^2 对 X 回归
+    aux = _ols_design(x, resid ** 2, n, k)
+    bp_lm = n * float(aux["r2"])
+    bp_p = float(stats.chi2.sf(bp_lm, k)) if np.isfinite(bp_lm) else float("nan")
+    # Durbin-Watson
+    dw = float(np.sum(np.diff(resid) ** 2) / np.sum(resid ** 2)) if np.sum(resid ** 2) > 0 else float("nan")
+    # VIF
+    vifs = {}
+    for j, c in enumerate(preds):
+        if k == 1:
+            vifs[c] = 1.0
+        else:
+            others = np.delete(x, j, axis=1)
+            r2_j = _ols_design(others, x[:, j], n, k - 1)["r2"]
+            vifs[c] = fnum(1 / (1 - r2_j)) if r2_j < 1 else None
+    cond = float(np.linalg.cond(np.column_stack([np.ones(n), x])))
+    res["assumptions"] = {
+        "residual_normality": sh,
+        "homoscedasticity": {"test": "Breusch-Pagan LM", "statistic": fnum(bp_lm),
+                             "p_value": fnum(bp_p), "df": k,
+                             "pass": bool(np.isfinite(bp_p) and bp_p >= ALPHA),
+                             "note": "残差平方对预测变量回归的 LM 检验；p<0.05 提示异方差，系数 CI 需谨慎"},
+        "multicollinearity": {"vif": vifs, "condition_number": fnum(cond),
+                              "note": "VIF>5 需关注、>10 提示严重共线；条件数>30 提示共线"},
+        "independence": {"test": "Durbin-Watson", "statistic": fnum(dw),
+                         "pass": bool(np.isfinite(dw) and 1.5 <= dw <= 2.5),
+                         "note": "DW≈2 表示残差无一阶自相关；观察性/时序数据须结合设计判断"},
+        "alpha": ALPHA,
+    }
+    # 效应量 R² 的 bootstrap CI
+    def _r2_boot(idx):
+        xb, yb = x[idx], y[idx]
+        if np.ptp(yb) == 0:
+            return np.nan
+        return _ols_design(xb, yb, len(yb), k)["r2"]
+    rng = np.random.default_rng(SEED)
+    nb = 1000 if n <= 5000 else 300
+    vals = []
+    for _ in range(nb):
+        idx = rng.integers(0, n, n)
+        try:
+            vv = _r2_boot(idx)
+            if np.isfinite(vv) and -1 <= vv <= 1:
+                vals.append(float(vv))
+        except Exception:
+            pass
+    if len(vals) >= 10:
+        lo = min(float(np.percentile(vals, 2.5)), r2)
+        hi = max(float(np.percentile(vals, 97.5)), r2)
+    else:
+        lo = hi = r2
+    eff = {"type": "r_squared", "value": fnum(r2), "adj_r_squared": adj_r2,
+           "cohens_f2": fnum(r2 / (1 - r2)) if r2 < 1 else None,
+           "ci_lower": fnum(lo), "ci_upper": fnum(hi), "level": 0.95,
+           "ci_method": f"bootstrap R² (B={nb}, seed={SEED})",
+           "magnitude": ("可忽略" if r2 < 0.02 else "小" if r2 < 0.13 else "中" if r2 < 0.26 else "大"),
+           "benchmark": "R² 小=0.02 中=0.13 大=0.26（Cohen，仅作参照，需结合领域意义）",
+           "direction": "解释的方差比例（无方向，R²≥0）"}
+    ci = {"estimate": fnum(r2), "lower": fnum(lo), "upper": fnum(hi), "level": 0.95,
+          "method": "bootstrap R² 95% CI", "estimand": "r_squared"}
+    test = {"name": "multiple_linear_regression", "label": "多元线性回归（OLS）",
+            "statistic": f_stat, "df1": k, "df2": fit["df2"], "p_value": p_f,
+            "r_squared": fnum(r2), "adj_r_squared": adj_r2, "rmse": rmse,
+            "alternative": "F 检验：至少一个斜率 ≠ 0"}
+    warnings = []
+    if np.isfinite(bp_p) and bp_p < ALPHA:
+        warnings.append("Breusch-Pagan 提示残差异方差（p<0.05），系数标准误与 CI 可能偏窄，需谨慎解释")
+    if len(vals) and 0.0 in (lo, hi) and r2 > 0:
+        pass
+    if any(v is not None and v > 10 for v in vifs.values()):
+        warnings.append("存在 VIF>10 的预测变量，存在严重多重共线性，系数方向/大小不稳定")
+    elif any(v is not None and v > 5 for v in vifs.values()):
+        warnings.append("存在 VIF>5 的预测变量，需关注多重共线性")
+    if sh.get("pass") is False:
+        warnings.append("残差正态性检验不满足（Shapiro p<0.05），系数检验与 CI 依赖大样本近似")
+    if dw < 1.5 or dw > 2.5:
+        warnings.append(f"Durbin-Watson={dw:.2f} 偏离 2，残差可能存在自相关，需检查观测顺序/设计")
+
+    res.update({
+        "status": "success", "test": test, "test_name": "multiple_linear_regression",
+        "method_label": "多元线性回归（OLS）",
+        "coefficients": coeffs, "effect_size": eff, "confidence_interval": ci,
+        "sensitivity": {"residual_diagnostics": {"shapiro_p": sh.get("p_value"),
+                                                  "breusch_pagan_p": fnum(bp_p),
+                                                  "durbin_watson": fnum(dw),
+                                                  "max_vif": fnum(max([v for v in vifs.values() if v is not None], default=None))}},
+        "multiple_comparison": {"used": False, "note": "回归系数为同一模型内估计，按模型整体 F 检验；不单独挑显著系数下结论"},
+        "interpretation_inputs": {"y": ycol, "predictors": preds, "n": n, "k": k,
+                                  "p": p_f, "statistic": f_stat, "r2": fnum(r2),
+                                  "adj_r2": adj_r2, "effect": fnum(r2),
+                                  "effect_lower": fnum(lo), "effect_upper": fnum(hi),
+                                  "ci": ci, "coefficients": coeffs, "units": res["units"],
+                                  "warnings": warnings},
+    })
+    res["warnings"] = warnings
+    return res
+
+
+def analyze_one_sample(clean: dict, design: dict) -> dict:
+    col = design.get("value_col") or design.get("y")
+    mu0 = float(design.get("mu0", 0.0) if design.get("mu0") is not None else 0.0)
+    alt = str(design.get("alternative") or "two-sided")
+    if alt not in ("two-sided", "greater", "less"):
+        alt = "two-sided"
+    unit = _dictionary_for_col(clean["dictionary"], col)[0]
+    vals = [float(r[col]) for r in clean["records"] if isinstance(r.get(col), (int, float))]
+    res = {"design": "one_sample", "value_col": col, "mu0": mu0, "alternative": alt,
+           "unit": unit, "n": len(vals), "assumptions": {}, "warnings": []}
+    if len(vals) < 3:
+        res["status"] = "partial"
+        res["warnings"].append("有效样本量不足（n<3），无法做单样本检验")
+        res["test"] = {"name": "not_tested", "reason": "样本量不足"}
+        res["effect_size"] = {"type": "cohens_dz", "value": None}
+        res["confidence_interval"] = {"estimate": None, "lower": None, "upper": None}
+        return res
+    a = np.asarray(vals, dtype=float)
+    if np.ptp(a) == 0:
+        res["status"] = "partial"
+        res["warnings"].append("样本方差为零（常数），单样本检验不可定义")
+        res["test"] = {"name": "not_tested", "reason": "方差为零"}
+        res["effect_size"] = {"type": "cohens_dz", "value": None}
+        res["confidence_interval"] = {"estimate": fnum(a.mean() - mu0),
+                                      "lower": fnum(a.mean() - mu0), "upper": fnum(a.mean() - mu0),
+                                      "level": 0.95, "method": "常数差（无不确定性）", "unit": unit}
+        return res
+    n = a.size
+    mean_v = float(a.mean())
+    diff = mean_v - mu0
+    sd = float(a.std(ddof=1))
+    ci_t = stats.t.interval(0.95, n - 1, loc=mean_v, scale=sd / math.sqrt(n))
+    norm = normality_check(a)
+    res["assumptions"] = {"normality": norm,
+                          "independence": {"pass": None, "note": "独立性由抽样设计保证，数据本身无法检验"},
+                          "alpha": ALPHA}
+    if norm.get("pass"):
+        tstat, p = stats.ttest_1samp(a, mu0, alternative=alt)
+        method = "单样本 t 检验（正态性满足）"
+        eff_val = diff / sd
+        # Cohen's dz 近似 CI（Hedges & Olkin SE）
+        se_dz = math.sqrt(1 / n + eff_val ** 2 / (2 * n))
+        se_dz_ci = Z_CRIT * se_dz
+        eff = {"type": "cohens_dz", "value": fnum(eff_val),
+               "ci_lower": fnum(eff_val - se_dz_ci), "ci_upper": fnum(eff_val + se_dz_ci),
+               "level": 0.95, "ci_method": "Hedges-Olkin 近似SE", "magnitude": magnitude_label(eff_val, "d"),
+               "direction": "高于 μ0" if eff_val > 0 else ("低于 μ0" if eff_val < 0 else "与 μ0 相同"),
+               "benchmark": "小|d|=0.2 中=0.5 大=0.8（仅作参照）"}
+        test = {"name": "one_sample_t", "label": method, "statistic": fnum(tstat), "df": n - 1,
+                "p_value": fnum(p), "mu0": fnum(mu0), "alternative": alt,
+                "estimate": fnum(mean_v)}
+        ws, wp = stats.wilcoxon(a - mu0, alternative=alt, zero_method="wilcox")
+        sens = {"wilcoxon_signed_rank": {"statistic": fnum(ws), "p_value": fnum(wp)}}
+    else:
+        diffs = a - mu0
+        ws, p = stats.wilcoxon(diffs, alternative=alt, zero_method="wilcox")
+        method = "Wilcoxon 符号秩检验（正态性不满足）"
+        nz = diffs[diffs != 0]
+        if nz.size:
+            rk = stats.rankdata(np.abs(nz))
+            rp, rm = float(rk[nz > 0].sum()), float(rk[nz < 0].sum())
+            rb = (rp - rm) / (rp + rm) if (rp + rm) > 0 else 0.0
+        else:
+            rb = 0.0
+        rb_ci = bootstrap_ci(diffs, lambda d: (lambda nz2: (0.0 if nz2.size == 0 else
+                              (lambda rk2: (rk2[nz2 > 0].sum() - rk2[nz2 < 0].sum()) /
+                               (rk2[nz2 > 0].sum() + rk2[nz2 < 0].sum()))(stats.rankdata(np.abs(nz2)))))(d[d != 0]),
+                             seed=SEED + 2, n_boot=min(1000, BOOT_DEFAULT))
+        eff = {"type": "rank_biserial_r", "value": fnum(rb), "ci_lower": rb_ci["lower"],
+               "ci_upper": rb_ci["upper"], "level": 0.95, "ci_method": rb_ci["method"],
+               "magnitude": magnitude_label(rb, "d"),
+               "direction": "高于 μ0" if rb > 0 else ("低于 μ0" if rb < 0 else "对称")}
+        test = {"name": "one_sample_wilcoxon", "label": method, "statistic": fnum(ws),
+                "p_value": fnum(p), "mu0": fnum(mu0), "alternative": alt,
+                "n_eff": int(nz.size)}
+        sens = {"one_sample_t_sensitivity": {"statistic": fnum(stats.ttest_1samp(a, mu0, alternative=alt)[0]),
+                                               "p_value": fnum(stats.ttest_1samp(a, mu0, alternative=alt)[1])}}
+    # 均值差的 bootstrap CI（不依赖正态）
+    boot = bootstrap_ci(a, lambda x: float(x.mean() - mu0), seed=SEED, n_boot=BOOT_DEFAULT)
+    ci = {"estimate": fnum(diff), "lower": fnum(min(boot["lower"], diff)),
+          "upper": fnum(max(boot["upper"], diff)), "level": 0.95,
+          "method": "bootstrap 均值差(样本均值-μ0) 95% CI", "unit": unit,
+          "parametric_ci": [fnum(float(ci_t[0] - mu0)), fnum(float(ci_t[1] - mu0))]}
+    res.update({"status": "success", "test": test, "test_name": test["name"],
+                "method_label": method, "effect_size": eff, "confidence_interval": ci,
+                "sensitivity": sens,
+                "multiple_comparison": {"used": False, "note": "单样本单一假设，无需多重比较校正"},
+                "interpretation_inputs": {"value_col": col, "mu0": fnum(mu0), "n": n,
+                                          "mean": fnum(mean_v), "sd": fnum(sd), "p": test["p_value"],
+                                          "statistic": test["statistic"], "diff": fnum(diff),
+                                          "effect": eff["value"], "effect_lower": eff["ci_lower"],
+                                          "effect_upper": eff["ci_upper"], "ci": ci, "unit": unit}})
+    return res
+
+
+def _is_lowcard_integer(clean: dict, col: str) -> bool:
+    vals = [r[col] for r in clean["records"] if isinstance(r.get(col), (int, float))]
+    if not vals:
+        return False
+    k, _ = _cardinality(clean, col)
+    return k <= 12 and all(abs(v - round(v)) < 1e-9 for v in vals[:300])
+
+
+def _light_group_test(clean: dict, gc: str, vc: str) -> dict:
+    """对单个指标做组间总体检验（与主分析同一前提规则），用于多指标补充比较。"""
+    levels, groups, _ = _group_arrays(clean, gc, vc)
+    valid = [lv for lv in levels if groups[lv].size >= 2]
+    unit = _dictionary_for_col(clean["dictionary"], vc)[0]
+    out = {"outcome": vc, "unit": unit, "group_ns": {lv: int(groups[lv].size) for lv in levels},
+           "group_means": {lv: fnum(groups[lv].mean()) if groups[lv].size else None for lv in levels},
+           "n": int(sum(groups[lv].size for lv in levels))}
+    if len(valid) < 2:
+        out.update({"status": "partial", "test": "not_tested", "p_value": None,
+                    "reason": "有效组不足 2 个"})
+        return out
+    arrs = [groups[lv] for lv in valid]
+    if all(np.ptp(a) == 0 for a in arrs):
+        out.update({"status": "partial", "test": "not_tested", "p_value": None, "reason": "方差为零"})
+        return out
+    norm = [normality_check(a) for a in arrs]
+    normal_all = all(x.get("pass") for x in norm)
+    vcheck = variance_check(arrs, normal_all)
+    try:
+        if normal_all and vcheck.get("equal_var") is True:
+            F, p = stats.f_oneway(*arrs)
+            tname, stat, df1, df2 = "oneway_anova", float(F), len(arrs) - 1, sum(a.size for a in arrs) - len(arrs)
+            effect_type, ev = "eta_squared", _eta_squared(arrs)
+        elif normal_all and vcheck.get("equal_var") is False:
+            wa = _welch_anova(arrs)
+            if "error" in wa:
+                H, p = stats.kruskal(*arrs)
+                tname, stat, df1, df2 = "kruskal_wallis", float(H), len(arrs) - 1, None
+                effect_type = "epsilon_squared"
+                ev = max(0.0, min(1.0, (float(H) - len(arrs) + 1) / (sum(a.size for a in arrs) - len(arrs))))
+            else:
+                tname, stat, df1, df2 = "welch_anova", float(wa["statistic"]), wa["df1"], wa["df2"]
+                p = float(wa["p_value"])
+                effect_type, ev = "eta_squared", _eta_squared(arrs)
+        else:
+            H, p = stats.kruskal(*arrs)
+            tname, stat, df1, df2 = "kruskal_wallis", float(H), len(arrs) - 1, None
+            effect_type = "epsilon_squared"
+            ev = max(0.0, min(1.0, (float(H) - len(arrs) + 1) / (sum(a.size for a in arrs) - len(arrs))))
+        out.update({"status": "success", "test": tname, "statistic": fnum(stat), "df1": df1,
+                    "df2": fnum(df2), "p_value": fnum(p), "effect_type": effect_type,
+                    "effect_value": fnum(ev), "normality_all": bool(normal_all),
+                    "equal_var": vcheck.get("equal_var")})
+    except Exception as e:
+        out.update({"status": "partial", "test": "not_tested", "p_value": None, "reason": str(e)})
+    return out
+
+
+def supplementary_analyses(clean: dict, design: dict, analysis: dict, descriptive: dict) -> dict:
+    """补充分析（明确标注探索性、Holm 校正，不替代预先规定的主分析）：
+
+    1. correlation_matrix：所有连续数值变量的 Pearson/Spearman 相关及 Holm 校正 p；
+    2. simple_models：主相关/回归目标与各连续变量的单变量 OLS 斜率、R²、p（Holm）；
+    3. group_outcomes：分组设计下所有连续指标与分组变量的总体检验（Holm）；
+    4. 回归设计下额外报告共线性/残差已含于主分析 assumptions。
+    """
+    sup: dict = {"note": "补充分析仅作探索性证据（各 family 内 Holm 校正），不替代预先规定的主分析；"
+                         "未经多重比较校正的单个显著结果不得单独作为结论。",
+                 "correlation_matrix": [], "simple_models": [], "group_outcomes": []}
+    header = clean["header"]
+    numeric = [c for c in header if clean["col_types"][c] == "numeric"]
+    gc = design.get("group_col")
+    cont = [c for c in numeric if c != gc and not _is_lowcard_integer(clean, c)]
+    # 1) 相关矩阵（至少两列连续变量）
+    if len(cont) >= 2 and design.get("type") in ("correlation", "regression", "descriptive_only", "categorical_association"):
+        pair_rows = []
+        for i in range(len(cont)):
+            for j in range(i + 1, len(cont)):
+                a, b = cont[i], cont[j]
+                pairs = [(float(r[a]), float(r[b])) for r in clean["records"]
+                         if isinstance(r.get(a), (int, float)) and isinstance(r.get(b), (int, float))]
+                n = len(pairs)
+                if n < 3:
+                    continue
+                x = np.array([p[0] for p in pairs]); y = np.array([p[1] for p in pairs])
+                if np.ptp(x) == 0 or np.ptp(y) == 0:
+                    continue
+                rp, pp = stats.pearsonr(x, y)
+                rs, ps = stats.spearmanr(x, y)
+                pair_rows.append({"x": a, "y": b, "n": n,
+                                  "pearson_r": fnum(rp), "pearson_p": fnum(pp),
+                                  "spearman_rho": fnum(rs), "spearman_p": fnum(ps)})
+        if pair_rows:
+            for key, pkey, skey in (("pearson_r", "pearson_p_holm", "pearson_significant_holm"),
+                                    ("spearman_rho", "spearman_p_holm", "spearman_significant_holm")):
+                adj = holm_adjust([p[pkey.replace("_holm", "")] for p in pair_rows])
+                for p, pa in zip(pair_rows, adj):
+                    p[pkey] = fnum(pa)
+                    p[skey] = bool(pa is not None and pa < ALPHA)
+            sup["correlation_matrix"] = pair_rows
+    # 2) 单变量 OLS（主目标 vs 各连续变量）
+    target = None
+    if design.get("type") in ("correlation", "regression"):
+        target = design.get("y")
+    if target and target in numeric and len(cont) >= 2:
+        models = []
+        for xc in cont:
+            if xc == target:
+                continue
+            pairs = [(float(r[xc]), float(r[target])) for r in clean["records"]
+                     if isinstance(r.get(xc), (int, float)) and isinstance(r.get(target), (int, float))]
+            n = len(pairs)
+            if n < 4:
+                continue
+            xv = np.array([p[0] for p in pairs]); yv = np.array([p[1] for p in pairs])
+            if np.ptp(xv) == 0 or np.ptp(yv) == 0:
+                continue
+            fit = _ols_design(xv.reshape(-1, 1), yv, n, 1)
+            b, se = float(fit["beta"][1]), float(fit["se"][1])
+            tcrit = float(stats.t.ppf(0.975, n - 2))
+            tv = b / se if se > 0 else float("nan")
+            pv = float(2 * stats.t.sf(abs(tv), n - 2)) if np.isfinite(tv) else float("nan")
+            models.append({"predictor": xc, "outcome": target, "n": n,
+                           "slope": fnum(b), "std_error": fnum(se),
+                           "ci_lower": fnum(b - tcrit * se), "ci_upper": fnum(b + tcrit * se),
+                           "t": fnum(tv), "p_value": fnum(pv),
+                           "r_squared": fnum(fit["r2"]), "adj_r_squared": fnum(fit["adj_r2"])})
+        if models:
+            adj = holm_adjust([m["p_value"] for m in models])
+            for m, pa in zip(models, adj):
+                m["p_holm"] = fnum(pa)
+                m["significant_holm"] = bool(pa is not None and pa < ALPHA)
+            sup["simple_models"] = models
+    # 3) 分组设计下所有连续指标
+    if gc and design.get("type") in ("two_group", "multi_group"):
+        outs = []
+        for vc in numeric:
+            if vc == gc:
+                continue
+            outs.append(_light_group_test(clean, gc, vc))
+        good = [o for o in outs if o.get("status") == "success" and o.get("p_value") is not None]
+        if good:
+            adj = holm_adjust([o["p_value"] for o in good])
+            for o, pa in zip(good, adj):
+                o["p_holm"] = fnum(pa)
+                o["significant_holm"] = bool(pa is not None and pa < ALPHA)
+        for o in outs:
+            if o not in good:
+                o["p_holm"] = None
+                o["significant_holm"] = False
+        sup["group_outcomes"] = outs
+    return sup
+
+
+def build_supplementary_note(sup: dict, design: dict) -> str:
+    parts = []
+    cm = sup.get("correlation_matrix") or []
+    if cm:
+        sig = sorted([p for p in cm if p.get("spearman_significant_holm")],
+                     key=lambda p: -abs(p.get("spearman_rho") or 0))[:5]
+        parts.append(f"补充相关矩阵（{len(cm)} 对连续变量，Spearman/Pearson 均做 Holm 校正；探索性）：" +
+                     ("Holm 校正后显著 " + "；".join(
+                         f"{p['x']}–{p['y']} ρ={p['spearman_rho']:.3f}(校正p={p['spearman_p_holm']:.4g})"
+                         for p in sig) if sig else "无 p<0.05 的显著对（校正后）"))
+    sm = sup.get("simple_models") or []
+    if sm:
+        sig = [m for m in sm if m.get("significant_holm")]
+        top = sorted(sm, key=lambda m: -(m.get("r_squared") or 0))[:3]
+        parts.append(f"单变量 OLS 对照（目标 {sm[0]['outcome']}，{len(sm)} 个预测变量，Holm 校正）：" +
+                     f"Holm 后显著 {len(sig)} 个；R² 最高：" +
+                     "；".join(f"{m['predictor']} R²={m['r_squared']:.3f}, 斜率={m['slope']:.4g}" for m in top))
+    go = sup.get("group_outcomes") or []
+    if go:
+        ok = [o for o in go if o.get("p_value") is not None]
+        sig = [o for o in ok if o.get("significant_holm")]
+        parts.append(f"全指标组间比较（{len(ok)} 个数值指标，Holm 校正）：" +
+                     (("显著：" + "；".join(
+                         f"{o['outcome']} {o['test']} p={o['p_value']:.4g}(校正p={o['p_holm']:.4g}) "
+                         f"{o.get('effect_type')}={o.get('effect_value')}"
+                         for o in sig)) if sig else "无校正后显著的指标"))
+    return "【补充分析（探索性，不替代主分析）】" + "。".join(parts) if parts else ""
+
+
 # ============================================================ 主分析入口
 
 def run_analysis(clean: dict, design: dict) -> dict:
@@ -1983,6 +2725,10 @@ def run_analysis(clean: dict, design: dict) -> dict:
         return analyze_correlation(clean, design)
     if t == "categorical_association":
         return analyze_categorical_assoc(clean, design)
+    if t == "regression":
+        return analyze_regression(clean, design)
+    if t == "one_sample":
+        return analyze_one_sample(clean, design)
     return {"design": "descriptive_only", "status": "partial",
             "warnings": ["未识别到可推断的设计（两组/多组/配对/相关/列联）；仅输出描述统计"],
             "test": {"name": "not_tested", "reason": "未识别设计"}, "effect_size": {"type": None, "value": None},
@@ -2007,6 +2753,7 @@ def build_interpretation(design: dict, analysis: dict, descriptive: dict, clean:
     t = design.get("type")
     name_map = {"two_group": "两组独立比较", "multi_group": "多组独立比较", "paired": "配对比较",
                 "correlation": "两连续变量关联", "categorical_association": "分类变量列联关联",
+                "regression": "多元线性回归", "one_sample": "单样本与参考值比较",
                 "descriptive_only": "描述统计"}
     lines = []
     if t == "two_group" and analysis.get("status") == "success":
@@ -2151,10 +2898,51 @@ def build_interpretation(design: dict, analysis: dict, descriptive: dict, clean:
             ("【解释】两分类变量存在统计学关联；" if ip["p"] is not None and ip["p"] < ALPHA
              else "【解释】未检出统计学关联，不等于独立；") +
             "关联强度需结合 V 与置信区间判断，不能推出因果方向。")
-    else:
+    elif t == "regression" and analysis.get("status") == "success":
+        ip = analysis["interpretation_inputs"]
+        eff = analysis["effect_size"]
+        coefs = [c for c in analysis.get("coefficients", []) if c["term"] != "(intercept)"]
+        coef_txt = "；".join(
+            f"{c['term']}: b={c['estimate']:.4g}（95% CI [{c['ci_lower']:.4g}, {c['ci_upper']:.4g}]，"
+            f"标准化 β={c['standardized_beta']:.3f}，p={c['p_value']:.4g}）"
+            for c in coefs if c.get("estimate") is not None)
         lines.append(
-            f"【状态】{analysis.get('status', 'partial')}：未完成推断分析（{'; '.join(analysis.get('warnings') or [])}）；"
-            "仅给出描述统计与数据质量记录，不给出未经设计的显著性结论。")
+            f"【结论】{name_map[t]}（目标 {ip['y']}，预测变量 {', '.join(ip['predictors'])}；"
+            f"完整观测 n={ip['n']}，k={ip['k']}）：模型整体 F({ip['k']}, {analysis['test']['df2']}) = "
+            f"{analysis['test']['statistic']:.4g}，{_fmt_p(ip['p'])}；"
+            f"R² = {analysis['test']['r_squared']:.4f}（95% CI [{eff['ci_lower']:.4f}, {eff['ci_upper']:.4f}]），"
+            f"调整 R² = {analysis['test']['adj_r_squared']}，量级：{eff.get('magnitude')}。"
+            f"标准化斜率（方向与相对重要性，单位见数据字典）：{coef_txt}。")
+        lines.append(
+            "【解释】模型整体显著仅表示这些预测变量合起来解释了部分变异，不等于每个系数都重要，"
+            "也不能据此作因果推断或个体精确预测；需看调整 R²、系数 CI 的宽度与领域最小有意义效应。"
+            f"残差诊断：Shapiro p={analysis['assumptions']['residual_normality'].get('p_value')}，"
+            f"Breusch-Pagan p={analysis['assumptions']['homoscedasticity'].get('p_value')}，"
+            f"最大 VIF={analysis['sensitivity']['residual_diagnostics'].get('max_vif')}，"
+            f"Durbin-Watson={analysis['sensitivity']['residual_diagnostics'].get('durbin_watson')}。")
+    elif t == "one_sample" and analysis.get("status") == "success":
+        ip = analysis["interpretation_inputs"]
+        eff = analysis["effect_size"]
+        lines.append(
+            f"【结论】{name_map[t]}（{ip['value_col']}，单位 {ip['unit'] or '未声明'}，n={ip['n']}）："
+            f"样本均值 {ip['mean']:.4g}（SD {ip['sd']:.4g}），与参考值 μ0={ip['mu0']:.4g} 的差为 {ip['diff']:.4g}"
+            f"（95% CI [{ip['ci']['lower']:.4g}, {ip['ci']['upper']:.4g}]）。"
+            f"按前提检验选用{analysis['method_label']}：统计量 {ip['statistic']:.4g}，{_fmt_p(ip['p'])}；"
+            f"效应量 {analysis['effect_size']['type']}={eff['value']:.3f}"
+            f"（95% CI [{eff['ci_lower']:.3f}, {eff['ci_upper']:.3f}]，量级：{eff.get('magnitude')}）。")
+        sig = ip["p"] is not None and ip["p"] < ALPHA
+        lines.append(
+            ("【解释】差异有统计学意义；" if sig else "【解释】未检出统计学显著差异，不等于证明等于 μ0；") +
+            f"差值的 95% CI [{ip['ci']['lower']:.4g}, {ip['ci']['upper']:.4g}] 给出与数据相容的偏离范围；"
+            "统计显著不等于实际重要，需结合领域允许误差判断。")
+    else:
+        if t == "descriptive_only" and design.get("approach") == "task_intent_descriptive":
+            lines.append("【状态】任务仅要求描述统计/数据质量，未要求推断检验；已给出描述统计与数据质量证据，"
+                         "不做未经要求的显著性推断。")
+        else:
+            lines.append(
+                f"【状态】{analysis.get('status', 'partial')}：未完成推断分析（{'; '.join(analysis.get('warnings') or [])}）；"
+                "仅给出描述统计与数据质量记录，不给出未经设计的显著性结论。")
 
     # 异常值敏感性对照（只报告，不替代主结论）
     sw = (analysis.get("sensitivity") or {}).get("without_flagged_outliers")

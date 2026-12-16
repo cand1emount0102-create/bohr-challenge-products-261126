@@ -66,6 +66,19 @@ python "$SKILL_DIR/scripts/run_case.py" --input input --work work --out output -
 ## 6. 自测与复核命令
 
 ```bash
-python "$SKILL_DIR/scripts/selftest.py"                       # 15 项夹具自测
+python "$SKILL_DIR/scripts/selftest.py"                       # 20 项夹具自测
 python "$SKILL_DIR/scripts/verify_stats.py" --out output --work work
 ```
+
+
+## v4 快速检查清单（本地夹具/示例，不是平台得分）
+
+- 纯描述任务（任务写明“不要求推断检验”）：`design=descriptive_only`、`status=success`、无推断 CI；
+  配 `fig_missingness.png`/`fig_distributions.png`/`fig_qq_plots.png`。
+- 回归任务（如 Concrete `compressive_strength ~ 8 个配料/龄期`）：`design=regression`、
+  `test=multiple_linear_regression`、R²≈0.606（本地复刻故障表，独立复算 12/12）、
+  `fig_regression_diagnostics.png` 与 `regression_coefficients.csv`。
+- 单样本（Iris `petal_length` 对 μ0=3.5）：`test=one_sample_wilcoxon`（非正态）或 `one_sample_t`，
+  报告 CI 与效应量；不复用配对命名。
+- SQLite `lab.sqlite`：主表 `samples`（120 行），辅助表 `qc_limits` 自动附加 `conc_mg_per_L∈[0,100] mg/L`、
+  `ph∈[0,14]`；`db_profile.json`、`sql_evidence.json` 留档；SQL 查询按只读执行并可作为表分析。

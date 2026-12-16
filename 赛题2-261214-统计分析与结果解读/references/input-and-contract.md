@@ -62,3 +62,17 @@
 {"type": "categorical_association", "x": "group", "y": "outcome"}
 ```
 显式声明的优先级最高；未声明时按 `task.md` 关键词 + 数据形态推断（见 `method-selection.md`）。
+
+
+## v4：契约落位增强与绝对路径
+
+- `align_contract.enrich_values` 现在**类型感知**：标量字段（`sample_size`/`p_value`/`test_statistic`/
+  `effect_size_value`/`ci_lower`/`ci_upper`/`r_squared`/`correlation_coefficient` 等）不会被误填成对象；
+  对象字段（`method`/`results`/`supplementary`/`data_quality` 等）同理。
+- 常见契约别名现在直接可取真实值：`visualizations`/`figures`、`data_quality`/`quality`/`cleaning`、
+  `summary_stats`/`descriptive_statistics`、`conclusion`/`answer`、`coefficients`/`slope`、
+  `reproduction`/`verification`、`sample_size`/`n`、`p_value`、`statistic` 等。
+- 命令必须用绝对路径：`--input /input --work /app/work --out /app/output`（默认值也如此）；
+  契约字段不确定时查看 `work/_contract_report.json` 的 `defaulted_by_type`/`missing`。
+- `result.json` 顶层自带 `data_quality`、`supplementary`、`figures`、`conclusion`、`sample_size`、`p_value`、
+  `test_statistic`、`effect_size_value`、`ci_lower`、`ci_upper`、`reproducibility`、`db_profile`、`sql_query`。

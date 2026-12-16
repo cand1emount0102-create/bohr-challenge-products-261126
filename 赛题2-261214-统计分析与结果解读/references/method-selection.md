@@ -91,3 +91,32 @@
 | n>5000 正态性 | Shapiro 用确定性等距子样本 n=5000 并记录偏度；bootstrap 保持确定性种子 |
 | 大样本（数万行） | 描述/检验向量化；bootstrap 次数自适应设上限（n>20000 时 ≤500），仍固定种子并记录方法 |
 | 契约 JSON-Schema（type/properties/required） | `contract_adapter._normalize_contract` 解析 properties；语义槽落位 |
+
+
+## 8. v4 新增：意图门控、回归、单样本与补充分析
+
+### 8.1 任务意图门控
+- 任务说明只出现描述/清洗/概括/数据质量语义、且**没有**比较/差异/相关/回归/预测/参考值等推断语义时：
+  `descriptive_only`（approach=`task_intent_descriptive`），`status=success`，不做未经要求的推断。
+- 明确否定的子句（如“不要求推断检验”“不做比较”）在关键词判定前移除，避免把否定词误当推断意图。
+
+### 8.2 单样本（检测到“参考值/标准值/one-sample/是否等于…”并可解析 mu0）
+- 均值差 d̄ = 样本均值 − μ0；正态性满足 → 单样本 t；否则 Wilcoxon 符号秩（零差值剔除并报 n_eff）；
+  效应量 Cohen's dz（近似 CI）或 rank-biserial r（bootstrap CI）；关键估计差值的 bootstrap 95% CI；
+  同时给 t 法参数 CI 作为对照，不互相替代结论。
+
+### 8.3 多元线性回归（任务明确要求回归/预测/影响因素/解释变异；连续 y + ≥1 连续预测变量）
+- OLS 完整观测分析：列出 n、k、缺失排除数；秩亏→partial 不硬解；n<k+3→partial。
+- 报告：系数 b、SE、t、p、95% CI、标准化 β（连续变量）、截距；模型 F(k, n−k−1)、p、R²（bootstrap 95% CI）、
+  调整 R²、Cohen's f²、RMSE；残差 Shapiro、Breusch-Pagan LM、VIF/条件数、Durbin-Watson。
+- 诊断告警（VIF>5/10、BP<0.05、残差非正态、DW 偏离 2）写入 `warnings` 与 `uncertainty`，不隐瞒。
+- 低基数整数列（如 class=1/2/3）默认不作为连续预测变量，避免把编码类别当连续。
+- 非线性/交互/因果不自动建模：需用户在 `--spec` 或任务中明确；观测数据回归只解释关联与解释方差。
+
+### 8.4 补充分析（supplementary）
+- 相关矩阵：连续变量两两完整观测 Pearson/Spearman + p，各 method family 内 Holm 校正（探索性，不替代主方法）。
+- 全指标组间比较：分组设计下对每个连续指标按同一前提规则做 ANOVA/Welch ANOVA/KW，并做 Holm 校正；
+  主指标由任务/字典决定，其余指标仅作补充证据。
+- 单变量 OLS：目标变量 ~ 各连续 predictor，斜率、CI、t、p、R²、Holm p；用于展示哪一变量解释度更高，
+  但不得与多元模型或因果解释混同。
+- 所有补充结果写 `supplementary.json` 与 CSV，并在解释中标注“探索性、Holm 校正、不替代主分析”。

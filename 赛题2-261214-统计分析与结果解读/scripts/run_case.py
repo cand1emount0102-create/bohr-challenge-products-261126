@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 
@@ -36,6 +37,7 @@ import align_contract  # noqa: E402
 import contract_adapter  # noqa: E402
 import stats_core as sc  # noqa: E402
 import verify_stats  # noqa: E402
+import viz  # noqa: E402
 
 TABLE_EXT = (".csv", ".tsv", ".xlsx", ".xls", ".xlsm", ".json", ".sqlite", ".sqlite3", ".db")
 DICT_EXT = (".json", ".yaml", ".yml")
@@ -86,6 +88,30 @@ def _is_dictionary_like(path: str) -> bool:
     low = text.lower()
     return any(k in low for k in ("physical_bounds", "qc_rules", "units", "bounds",
                                   "fields", "columns", "dictionary", "missing_tokens"))
+
+
+def extract_sql(input_dir: str, case_obj: dict, task_text: str) -> tuple[str, str]:
+    """从 case.json 或 task.md / *.sql 提取只读 SQL 查询（若有）。"""
+    for key in ("sql", "query", "sql_query", "database_query"):
+        v = case_obj.get(key) if isinstance(case_obj, dict) else None
+        if isinstance(v, str) and v.strip():
+            return v.strip(), f"case.json:{key}"
+    for base, dirs, names in os.walk(input_dir):
+        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".git")]
+        for n in sorted(names):
+            if n.lower().endswith(".sql"):
+                try:
+                    txt = open(os.path.join(base, n), encoding="utf-8", errors="replace").read().strip()
+                except OSError:
+                    continue
+                if txt:
+                    return txt, os.path.relpath(os.path.join(base, n), input_dir).replace("\\", "/")
+    m = re.search(r"```sql\s*(.*?)```", task_text or "", re.S | re.I)
+    if m:
+        txt = m.group(1).strip()
+        if txt and re.match(r"(?is)^(select|with)\b", txt):
+            return txt, "task.md:sql_block"
+    return "", ""
 
 
 def discover_inputs(input_dir: str, case_obj: dict, overrides: dict | None = None) -> dict:
@@ -205,7 +231,8 @@ def build_uncertainty(clean: dict, design: dict, analysis: dict, dictionary: dic
     _out_sum = clean.get("outliers_summary") or {}
     if _out_sum.get("n_flagged"):
         unc.append({"item": f"标记潜在异常值 {_out_sum['n_flagged']} 个（字段分布 {_out_sum.get('by_field')}）",
-                    "reason": "稳健 z>3.5 或 Tukey 3×IQR 远端点只标记不删除；异常可能是真实极端观测",
+                    "reason": "稳健 z>3.5 且越过 Tukey 1.5×IQR 内篱笆、或 Tukey 3×IQR 远端点只标记不删除；"
+                              "异常可能是真实极端观测",
                     "action": "flag_only_with_sensitivity",
                     "impact": "主结果保留全部有效观测；另给剔除标记行后的敏感性对照（见 method.sensitivity）"})
     for hm in clean.get("high_missing") or []:
@@ -213,7 +240,14 @@ def build_uncertainty(clean: dict, design: dict, analysis: dict, dictionary: dic
                     "reason": hm.get("note"), "action": "reported_high_missing_rate",
                     "impact": "该列有效样本显著减少；缺失比例过高时仅可作探索性描述，不作强推断"})
     for note in dictionary.get("notes") or []:
-        unc.append({"item": note, "reason": "数据字典缺失/不可读", "action": "reported_missing_dictionary"})
+        unc.append({"item": note, "reason": "数据字典/输入说明", "action": "reported_dictionary_note"})
+    _dbp2 = (clean.get("meta") or {}).get("db_profile") or {}
+    for _a in _dbp2.get("auxiliary") or []:
+        if _a.get("role") == "auxiliary_unlinked":
+            unc.append({"item": f"SQLite 辅助表 `{_a.get('table')}`（{_a.get('rows')} 行）未与主表建立可验证的键关联",
+                        "reason": "辅助表字段未匹配到主表列名/无可验证主键，不猜测合并",
+                        "action": "reported_unjoined_table",
+                        "impact": "仅列在 db_profile.json/00_manifest.json，需人工确认是否应 JOIN 或另行分析"})
     if design.get("approach") == "fallback":
         unc.append({"item": "未识别到明确的统计设计，仅给描述统计",
                     "reason": "case.json/任务说明未声明分组/配对/相关设计且数据形态不足以判定",
@@ -331,12 +365,15 @@ def fmt_num(v, nd=4):
 
 def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, dictionary: dict,
                  interpretation: str, uncertainty: list, table_rel: str, contract_fields: list,
-                 environment: dict) -> str:
+                 environment: dict, supplementary: dict | None = None,
+                 fig_info: dict | None = None) -> str:
     L = []
     L.append("# 统计分析报告（由 Skill 运行时生成）")
     L.append("")
+    _enc_meta = clean['meta'].get('encoding')
+    _enc_txt = (_enc_meta.get('encoding') if isinstance(_enc_meta, dict) else _enc_meta) or '—'
     L.append(f"- 数据表：`{table_rel}`（sha256 `{(clean['meta'].get('sha256') or '')[:16]}…`，"
-             f"编码 {((clean['meta'].get('encoding') or {}).get('encoding')) or '—'}）")
+             f"编码 {_enc_txt}）")
     L.append(f"- 状态：**{analysis.get('status', 'partial')}**　设计：**{design.get('type')}**　"
              f"所选方法：{analysis.get('method_label') or '—'}")
     L.append(f"- 显著性水平 α={sc.ALPHA}；bootstrap 种子 {sc.SEED}；软件版本 "
@@ -364,6 +401,17 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
     if clean["header_changes"]:
         L.append(f"- 表头规范化 {len(clean['header_changes'])} 列")
     L.append(f"- 数据字典：{dictionary.get('raw_path') or '未提供'}；单位/物理域见字段表")
+    _dbp = (clean.get("meta") or {}).get("db_profile")
+    if _dbp:
+        L.append(f"- 输入为 SQLite 只读数据库：共 {len(_dbp.get('tables') or [])} 个表/视图，"
+                 f"主表 `{_dbp.get('table_chosen')}`；表结构/行数/字段类型见 `db_profile.json`"
+                 + ("；辅助表：" + "，".join(f"`{a.get('table')}`({a.get('role')})"
+                                             for a in (_dbp.get("auxiliary") or [])) if _dbp.get("auxiliary") else ""))
+    if (clean.get("meta") or {}).get("db_qc_limits"):
+        L.append("- 数据库辅助表提供的字段单位/QC 限值：" + "；".join(
+            f"`{k}` ∈ [{v.get('lower')}, {v.get('upper')}] {v.get('unit') or ''}"
+            for k, v in ((clean.get("meta") or {}).get("db_qc_limits") or {}).items()) +
+            "（作为字典单位/物理可行域参与清洗，见 `uncertainty` 与 `sources`）")
     L.append("")
     L.append("### 2.1 字段清洗规则（外置可复用）")
     L.append("")
@@ -381,7 +429,7 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
     _os = clean.get("outliers_summary") or {}
     L.append("### 2.3 异常值识别（只标记不改值）")
     L.append("")
-    L.append(f"- 判据：MAD 稳健 z（|z|>3.5）与 Tukey 远端点（Q1−3IQR / Q3+3IQR）；"
+    L.append(f"- 判据：MAD 稳健 z（|z|>3.5 且越过 Tukey 1.5×IQR 内篱笆）与 Tukey 3×IQR 远端点；"
              f"共标记 **{_os.get('n_flagged', 0)}** 个，删除 0 个、盖帽 0 个（见 `outlier_flags.csv`）")
     if _os.get("by_field"):
         L.append("- 字段分布：" + "，".join(f"{k}={v}" for k, v in _os["by_field"].items()))
@@ -490,6 +538,22 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
         L.append(json.dumps(sens, ensure_ascii=False, indent=2))
         L.append("```")
         L.append("")
+    if analysis.get("coefficients"):
+        L.append("### 5.1 回归系数（OLS，含标准误、t、p、95% CI 与标准化 β）")
+        L.append("")
+        rows = []
+        for c in analysis["coefficients"]:
+            rows.append([c.get("term"), fmt_num(c.get("estimate"), 6), fmt_num(c.get("std_error"), 6),
+                         fmt_num(c.get("statistic"), 4), fmt_num(c.get("p_value"), 6),
+                         f"[{fmt_num(c.get('ci_lower'), 6)}, {fmt_num(c.get('ci_upper'), 6)}]",
+                         fmt_num(c.get("standardized_beta"), 4)])
+        L.append(md_table(["项", "系数 b", "标准误", "t", "p 值", "95% CI", "标准化 β"], rows))
+        L.append("")
+        L.append(f"- 模型诊断：残差 Shapiro p={fmt_num(analysis.get('assumptions', {}).get('residual_normality', {}).get('p_value'), 6)}；"
+                 f"Breusch-Pagan p={fmt_num(analysis.get('assumptions', {}).get('homoscedasticity', {}).get('p_value'), 6)}；"
+                 f"VIF={analysis.get('assumptions', {}).get('multicollinearity', {}).get('vif')}；"
+                 f"Durbin-Watson={fmt_num(analysis.get('assumptions', {}).get('independence', {}).get('statistic'), 4)}。")
+        L.append("")
     ph = analysis.get("posthoc") or {}
     if ph.get("performed") and ph.get("pairs"):
         L.append("### 5.1 事后两两比较（Holm 校正）")
@@ -506,6 +570,60 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
         L.append(md_table(["配对", "差值/中位数", "统计量", "原始 p", "Holm 校正 p", "校正后显著", "效应量"], rows))
         L.append("")
 
+    if supplementary:
+        L.append("## 5A. 补充分析（探索性，Holm 校正，不替代主分析）")
+        L.append("")
+        L.append(f"- {supplementary.get('note')}")
+        if supplementary.get("correlation_matrix"):
+            rows = [[r["x"], r["y"], r["n"], fmt_num(r["pearson_r"], 4), fmt_num(r["pearson_p_holm"], 4),
+                     fmt_num(r["spearman_rho"], 4), fmt_num(r["spearman_p_holm"], 4),
+                     "是" if r.get("spearman_significant_holm") else "否"]
+                    for r in supplementary["correlation_matrix"]]
+            L.append("")
+            L.append("**连续变量相关矩阵（Pearson / Spearman，p 为 Holm 校正）**")
+            L.append("")
+            L.append(md_table(["变量 A", "变量 B", "n", "Pearson r", "Pearson p(Holm)", "Spearman ρ",
+                               "Spearman p(Holm)", "Spearman 校正后显著"], rows))
+        if supplementary.get("group_outcomes"):
+            rows = [[o["outcome"], o.get("n"), o.get("test"), fmt_num(o.get("statistic"), 4),
+                     fmt_num(o.get("p_value"), 6), fmt_num(o.get("p_holm"), 6),
+                     "是" if o.get("significant_holm") else "否",
+                     o.get("effect_type"), fmt_num(o.get("effect_value"), 4)]
+                    for o in supplementary["group_outcomes"]]
+            L.append("")
+            L.append("**全指标组间总体检验（同一前提规则；p 为 Holm 校正）**")
+            L.append("")
+            L.append(md_table(["指标", "n", "检验", "统计量", "原始 p", "Holm p", "校正后显著", "效应量", "值"], rows))
+        if supplementary.get("simple_models"):
+            rows = [[m["predictor"], m["outcome"], m["n"], fmt_num(m["slope"], 6),
+                     f"[{fmt_num(m['ci_lower'], 6)}, {fmt_num(m['ci_upper'], 6)}]",
+                     fmt_num(m["r_squared"], 4), fmt_num(m["p_holm"], 6),
+                     "是" if m.get("significant_holm") else "否"]
+                    for m in supplementary["simple_models"]]
+            L.append("")
+            L.append("**单变量 OLS 对照（目标 ~ 单个预测变量；p 为 Holm 校正）**")
+            L.append("")
+            L.append(md_table(["预测变量", "目标", "n", "斜率", "斜率 95% CI", "R²", "Holm p", "显著"], rows))
+        L.append("")
+    if fig_info and fig_info.get("available") is not None:
+        L.append("## 5B. 图表选择与可视化")
+        L.append("")
+        if fig_info.get("available") and (fig_info.get("figures") or []):
+            for f in fig_info["figures"]:
+                L.append(f"- `{f['file']}`（{f.get('chart_type')}）：{f.get('caption')}")
+                L.append("")
+                L.append(f"  ![ {f['file']} ]({f['file']})")
+                L.append("")
+            cs = (fig_info.get("chart_selection") or {}).get("principle") or []
+            if cs:
+                L.append("**图表选择原则**：")
+                L.append("")
+                for p in cs:
+                    L.append(f"- {p}")
+                L.append("")
+        else:
+            L.append(f"- 未生成图表：{fig_info.get('reason') or '不明'}")
+            L.append("")
     L.append("## 6. 不确定性与不适用条件")
     L.append("")
     for u in uncertainty:
@@ -568,7 +686,7 @@ def build_usage(environment: dict, design: dict, analysis: dict, status: str) ->
 SKILL_DIR="<SKILL.md 所在目录，通常 /skills/weekly-skill>"
 python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 python "$SKILL_DIR/scripts/verify_stats.py" --out output --work work
-python "$SKILL_DIR/scripts/selftest.py"          # 11 项夹具自测
+python "$SKILL_DIR/scripts/selftest.py"          # 自测（夹具）
 ```
 
 示意输出（示例，不是正式案例得分）：
@@ -586,8 +704,12 @@ python "$SKILL_DIR/scripts/selftest.py"          # 11 项夹具自测
 
 `clean_table.csv`、`change_log.csv`、`dropped_rows.csv`、`missing_states.csv`、`field_profile.csv`、
 `outlier_flags.csv`、`descriptive_stats.csv`、`assumption_checks.csv`、`stats_results.json`、
-`analysis_report.md`、`verification.json`、`run_manifest.json`、`code/`（本次运行的脚本快照）、`result.json`。
-异常值只标记不改值（`outlier_flags.csv` 与敏感性对照）；缺失不插补；组均值附 95% CI。
+`supplementary.json`（相关矩阵/全指标组间比较/单变量 OLS）、`figures.json`、`chart_selection.json`、
+`fig_*.png`（按设计生成的确定性配图）、`analysis_report.md`、`verification.json`、
+`run_manifest.json`、`code/`（本次运行的脚本快照）、`result.json`；回归还会多出
+`regression_coefficients.csv`，SQLite 输入多出 `db_profile.json` 与 `sql_evidence.json`。
+异常值只标记不改值（`outlier_flags.csv` 与敏感性对照）；缺失不插补；组均值附 95% CI；
+补充分析（相关矩阵/全指标比较/单变量 OLS）均为探索性并做 Holm 校正，不替代主分析。
 
 ## 失败处理与维护
 
@@ -667,9 +789,24 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
 
     # 3) 清洗（读表失败 → 如实 failed/partial，不产生假表）
     table_rel = os.path.basename(table_abs)
+    sql_text, sql_src = extract_sql(input_dir, case_obj, task_text)
+    table_override = None
+    sql_info: dict = {}
+    if sql_text and os.path.splitext(table_abs)[1].lower() in (".sqlite", ".sqlite3", ".db"):
+        try:
+            table_override = sc.query_sqlite(table_abs, sql_text)
+            write_csv(os.path.join(work, "query_result.csv"),
+                      table_override["header"], table_override["rows"])
+            sql_info = {"sql": sql_text, "source": sql_src, "executed": True,
+                        "rows_returned": len(table_override.get("rows") or []),
+                        "columns": table_override.get("header") or []}
+            table_rel = f"{os.path.basename(table_abs)}::query"
+        except Exception as e:
+            sql_info = {"sql": sql_text, "source": sql_src, "executed": False, "error": str(e)}
+            table_override = None
     try:
         clean = sc.clean_dataset(table_abs, dictionary, table_label=table_rel,
-                                 duplicate_policy=duplicate_policy)
+                                 duplicate_policy=duplicate_policy, table_override=table_override)
     except Exception as e:
         values = dict(base_result)
         values.update({"status": "failed",
@@ -687,6 +824,9 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
                              os.path.join(out, "result.json"), [],
                              os.path.join(work, "_contract_report.json"))
         return {"status": "failed", "reason": str(e)}
+    # 清洗时若从 SQLite 辅助表/字典合并出单位/范围，回写统一 dictionary（后续报告/来源用）
+    if clean.get("dictionary"):
+        dictionary = clean["dictionary"]
     if clean["row_accounting"]["kept_rows"] == 0:
         values = dict(base_result)
         values.update({"status": "failed", "summary": "表格无有效数据行（空表或全空行）",
@@ -727,9 +867,63 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
     if design.get("type") in ("two_group", "multi_group") and analysis.get("groups"):
         gc, vc = design["group_col"], design["value_col"]
         descriptive["by_group"] = {gc: {lv: {vc: dict(d)} for lv, d in analysis["groups"].items()}}
+    # 补充分析：相关矩阵 / 全指标组间比较 / 单变量 OLS（探索性，Holm 校正，不替代主分析）
+    try:
+        supplementary = sc.supplementary_analyses(clean, design, analysis, descriptive)
+    except Exception as e:
+        supplementary = {"error": str(e), "correlation_matrix": [], "simple_models": [], "group_outcomes": []}
+    # 配图（图表选择由设计/变量类型决定；matplotlib 缺失时降级记录）
+    fig_info = viz.generate_figures(clean, design, analysis, descriptive, out, dictionary)
 
     # 5) 写中间产物
     write_outputs_files(out, work, clean, design, analysis, descriptive, dictionary, task_text, table_rel)
+    write_json(os.path.join(out, "supplementary.json"), supplementary)
+    if supplementary.get("correlation_matrix"):
+        write_csv(os.path.join(out, "correlation_matrix.csv"),
+                  ["x", "y", "n", "pearson_r", "pearson_p", "pearson_p_holm", "pearson_significant_holm",
+                   "spearman_rho", "spearman_p", "spearman_p_holm", "spearman_significant_holm"],
+                  [[r.get(k) for k in ("x", "y", "n", "pearson_r", "pearson_p", "pearson_p_holm",
+                                       "pearson_significant_holm", "spearman_rho", "spearman_p",
+                                       "spearman_p_holm", "spearman_significant_holm")]
+                   for r in supplementary["correlation_matrix"]])
+    if supplementary.get("simple_models"):
+        write_csv(os.path.join(out, "supplementary_simple_models.csv"),
+                  ["predictor", "outcome", "n", "slope", "std_error", "ci_lower", "ci_upper", "t",
+                   "p_value", "p_holm", "significant_holm", "r_squared", "adj_r_squared"],
+                  [[m.get(k) for k in ("predictor", "outcome", "n", "slope", "std_error", "ci_lower",
+                                       "ci_upper", "t", "p_value", "p_holm", "significant_holm",
+                                       "r_squared", "adj_r_squared")]
+                   for m in supplementary["simple_models"]])
+    if supplementary.get("group_outcomes"):
+        write_csv(os.path.join(out, "group_outcomes.csv"),
+                  ["outcome", "n", "test", "statistic", "df1", "df2", "p_value", "p_holm",
+                   "significant_holm", "effect_type", "effect_value", "status"],
+                  [[o.get(k) for k in ("outcome", "n", "test", "statistic", "df1", "df2", "p_value",
+                                       "p_holm", "significant_holm", "effect_type", "effect_value",
+                                       "status")]
+                   for o in supplementary["group_outcomes"]])
+    if analysis.get("coefficients"):
+        write_csv(os.path.join(out, "regression_coefficients.csv"),
+                  ["term", "estimate", "std_error", "statistic", "p_value", "ci_lower", "ci_upper",
+                   "standardized_beta"],
+                  [[c.get(k) for k in ("term", "estimate", "std_error", "statistic", "p_value",
+                                       "ci_lower", "ci_upper", "standardized_beta")]
+                   for c in analysis["coefficients"]])
+    write_json(os.path.join(out, "figures.json"), fig_info)
+    if fig_info.get("chart_selection") is not None:
+        write_json(os.path.join(out, "chart_selection.json"),
+                   {"chart_selection": fig_info.get("chart_selection"),
+                    "figures_available": fig_info.get("available"),
+                    "reason": fig_info.get("reason")})
+    db_profile = (clean.get("meta") or {}).get("db_profile")
+    if db_profile:
+        write_json(os.path.join(out, "db_profile.json"),
+                   {"db_profile": db_profile, "sql_query": sql_info or None,
+                    "qc_limits_from_db": (clean.get("meta") or {}).get("db_qc_limits") or {}})
+        _sql_ev = {"sql_query": sql_info or None, "db_profile": db_profile,
+                   "sql_used": db_profile.get("sql_used")}
+        write_json(os.path.join(work, "sql_evidence.json"), _sql_ev)
+        write_json(os.path.join(out, "sql_evidence.json"), _sql_ev)
 
     # 缺失汇总（给 verify）
     missing_summary = {
@@ -756,6 +950,12 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
                             "reason": "多表未提供可靠主键映射/优先级依据", "action": "reported_unanalyzed_tables",
                             "impact": "其余表仅列在 work/00_manifest.json，需人工确认是否应合并或分别分析"})
     interpretation = sc.build_interpretation(design, analysis, descriptive, clean, uncertainty)
+    try:
+        _sup_note = sc.build_supplementary_note(supplementary, design)
+        if _sup_note:
+            interpretation = interpretation + "\n" + _sup_note
+    except Exception:
+        pass
 
     # 7) 输出 artifacts 清单 + 代码快照
     code_dir = os.path.join(out, "code")
@@ -798,6 +998,28 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         sources.append({"locator": "field_profile.csv#missing_rate", "claim":
                         "高缺失字段：" + ", ".join(f"{x['field']}({100 * x['missing_rate']:.1f}%)" for x in clean["high_missing"])})
     sources.append({"locator": "change_log.csv", "claim": f"{len(clean['change_log'])} 条逐格改动与缺失登记，含源文件行号"})
+    if supplementary.get("correlation_matrix"):
+        sources.append({"locator": "supplementary.json#correlation_matrix",
+                        "claim": f"{len(supplementary['correlation_matrix'])} 对连续变量 Pearson/Spearman 相关（Holm 校正，探索性）"})
+    if supplementary.get("group_outcomes"):
+        sources.append({"locator": "supplementary.json#group_outcomes",
+                        "claim": f"{len(supplementary['group_outcomes'])} 个数值指标的组间总体检验（Holm 校正）"})
+    if supplementary.get("simple_models"):
+        sources.append({"locator": "supplementary.json#simple_models",
+                        "claim": f"{len(supplementary['simple_models'])} 个单变量 OLS 对照（Holm 校正）"})
+    if analysis.get("coefficients"):
+        sources.append({"locator": "regression_coefficients.csv",
+                        "claim": "回归系数、标准误、t、p、95% CI 与标准化 β"})
+    if fig_info.get("figures"):
+        for _f in fig_info["figures"]:
+            sources.append({"locator": _f["file"], "claim": f"图（{_f.get('chart_type')}）：{_f.get('caption')}"})
+        sources.append({"locator": "chart_selection.json", "claim": "图表选择依据与误用规避说明"})
+    if db_profile:
+        sources.append({"locator": "db_profile.json", "claim":
+                        f"SQLite 表结构/行数/字段类型；主表 {db_profile.get('table_chosen')}；" +
+                        "辅助表 " + (", ".join(a.get("table") for a in (db_profile.get("auxiliary") or [])) or "无")})
+    if sql_info:
+        sources.append({"locator": "sql_evidence.json", "claim": f"只读 SQL 查询执行记录（source={sql_info.get('source')}）"})
 
     sr = {
         "case_id": base_result["case_id"],
@@ -807,6 +1029,11 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         "row_accounting": clean["row_accounting"],
         "missing_summary": missing_summary,
         "outliers_summary": out_summary,
+        "supplementary": supplementary,
+        "figures": fig_info.get("figures") or [],
+        "chart_selection": fig_info.get("chart_selection"),
+        "db_profile": db_profile,
+        "sql_query": sql_info or None,
         "dictionary_units": dictionary.get("units"),
         "dictionary_bounds": dictionary.get("bounds"),
         "dictionary_notes": dictionary.get("notes"),
@@ -822,17 +1049,55 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
     # 9) values.json + result.json + 报告 + 使用说明
     status = analysis.get("status", "partial")
     if design.get("type") == "descriptive_only":
-        status = "partial"
+        status = "success" if design.get("approach") == "task_intent_descriptive" else "partial"
+    _ip = analysis.get("interpretation_inputs") or {}
+    _n_eff = _ip.get("n") or _ip.get("n_pairs")
+    if _n_eff is None and _ip.get("group_ns"):
+        _n_eff = int(sum(_ip["group_ns"].values()))
+    _test = analysis.get("test") or {}
+    _eff = analysis.get("effect_size") or {}
+    _ci = analysis.get("confidence_interval") or {}
+    data_quality = {
+        "row_accounting": clean["row_accounting"],
+        "missing_summary": missing_summary,
+        "missing_states": clean["missing_cells"],
+        "out_of_bounds": clean["out_of_bounds"],
+        "outliers_summary": out_summary,
+        "high_missing_fields": clean.get("high_missing") or [],
+        "field_profile": clean["field_profile"],
+        "header_changes": clean["header_changes"],
+        "qc_rules": dictionary.get("qc_rules") or [],
+        "dictionary_notes": dictionary.get("notes") or [],
+        "db_profile": db_profile,
+        "sql_query": sql_info or None,
+        "note": "清洗只做缺失状态登记/重复登记/单位与物理域校验/分类标签规范化；缺失不插补、异常只标记不删除不改值",
+    }
+    _art_names = [] if False else ["clean_table.csv", "change_log.csv", "dropped_rows.csv",
+                 "missing_states.csv", "field_profile.csv", "outlier_flags.csv",
+                 "descriptive_stats.csv", "assumption_checks.csv", "stats_results.json",
+                 "missing_states.json", "supplementary.json", "figures.json", "chart_selection.json",
+                 "analysis_report.md", "usage.md", "verification.json", "run_manifest.json",
+                 "result.json"]
+    for _cand in ("correlation_matrix.csv", "supplementary_simple_models.csv", "group_outcomes.csv",
+                  "regression_coefficients.csv", "db_profile.json", "sql_evidence.json"):
+        if os.path.isfile(os.path.join(out, _cand)):
+            _art_names.append(_cand)
+    for _fg in fig_info.get("figures") or []:
+        _art_names.append(_fg["file"])
     values = {
         "case_id": base_result["case_id"],
         "status": status,
         "summary": interpretation.split("\n")[0] if interpretation else "",
+        "conclusion": interpretation.split("\n")[0] if interpretation else "",
         "descriptive": descriptive,
         "method": {
             "design": design.get("type"),
             "design_detail": design,
+            "name": analysis.get("test_name"),
+            "test_name": analysis.get("test_name"),
             "test": analysis.get("test"),
             "label": analysis.get("method_label"),
+            "method_label": analysis.get("method_label"),
             "rationale": design.get("rationale"),
             "selection_basis": "根据数据分布（正态性/方差齐性检验）、样本量与设计结构按预先规定规则自动选择；"
                                "同时报告敏感性对照，不反复换方法凑显著",
@@ -852,6 +1117,7 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
             "sensitivity": analysis.get("sensitivity"),
             "posthoc": analysis.get("posthoc"),
             "warnings": analysis.get("warnings"),
+            "coefficients": analysis.get("coefficients"),
         },
         "descriptive_stats": descriptive,
         "cleaned_table": "clean_table.csv",
@@ -861,6 +1127,36 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         "missing_summary": missing_summary,
         "outliers": out_summary,
         "outlier_flags": outlier_flags,
+        "sample_size": int(_n_eff) if _n_eff is not None else clean["row_accounting"]["kept_rows"],
+        "n_total": int(_n_eff) if _n_eff is not None else clean["row_accounting"]["kept_rows"],
+        "p_value": _test.get("p_value"),
+        "test_statistic": _test.get("statistic"),
+        "test_name": analysis.get("test_name"),
+        "method_name": analysis.get("method_label"),
+        "effect_size_value": _eff.get("value"),
+        "effect_size_lower": _eff.get("ci_lower"),
+        "effect_size_upper": _eff.get("ci_upper"),
+        "coefficients": analysis.get("coefficients"),
+        "regression_coefficients": analysis.get("coefficients"),
+        "f_statistic": _test.get("statistic") if analysis.get("test_name") in ("multiple_linear_regression",) else None,
+        "correlation_coefficient": _eff.get("value") if analysis.get("design") == "correlation" else None,
+        "r_squared": _eff.get("r_squared") if isinstance(_eff, dict) else None,
+        "ci_lower": _ci.get("lower"),
+        "ci_upper": _ci.get("upper"),
+        "ci_level": _ci.get("level", 0.95),
+        "data_quality": data_quality,
+        "cleaning_summary": {"row_accounting": clean["row_accounting"],
+                             "n_change_log": len(clean["change_log"]),
+                             "n_dropped_rows": len(clean["dropped_rows"]),
+                             "n_missing_cells": len(clean["missing_cells"]),
+                             "n_outliers_flagged": out_summary.get("n_flagged", 0),
+                             "n_out_of_bounds": len(clean["out_of_bounds"])},
+        "supplementary": supplementary,
+        "visualizations": fig_info.get("figures") or [],
+        "figures": fig_info.get("figures") or [],
+        "chart_selection": fig_info.get("chart_selection"),
+        "db_profile": db_profile,
+        "sql_query": sql_info or None,
         "sources": sources,
         "uncertainty": uncertainty,
         "limitations": "观察性数据不能作因果推断；独立性为设计假设；显著不证明原假设为真；"
@@ -870,19 +1166,25 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         "environment": env,
         "package_versions": env,
         "code_manifest": code_manifest,
-        "artifacts": ["clean_table.csv", "change_log.csv", "dropped_rows.csv", "missing_states.csv",
-                      "field_profile.csv", "outlier_flags.csv", "descriptive_stats.csv",
-                      "assumption_checks.csv", "stats_results.json", "missing_states.json",
-                      "analysis_report.md", "usage.md", "verification.json", "run_manifest.json",
-                      "result.json"],
+        "reproducibility": {"random_seed": sc.SEED, "alpha": sc.ALPHA,
+                            "environment": env, "code_manifest": code_manifest,
+                            "determinism": "同输入、同种子、同代码第二遍运行逐字节一致",
+                            "verification": "verification.json（独立复核）"},
+        "artifacts": _art_names,
     }
     write_json(os.path.join(work, "values.json"), values)
 
     # 运行清单（确定性：不含时间戳）
     files_meta = []
-    for rel in ("clean_table.csv", "change_log.csv", "dropped_rows.csv", "missing_states.csv",
-                "field_profile.csv", "outlier_flags.csv", "descriptive_stats.csv",
-                "assumption_checks.csv", "stats_results.json"):
+    _manifest_rel = ["clean_table.csv", "change_log.csv", "dropped_rows.csv", "missing_states.csv",
+                     "field_profile.csv", "outlier_flags.csv", "descriptive_stats.csv",
+                     "assumption_checks.csv", "stats_results.json", "supplementary.json",
+                     "figures.json", "chart_selection.json",
+                     "correlation_matrix.csv", "supplementary_simple_models.csv",
+                     "group_outcomes.csv", "regression_coefficients.csv",
+                     "db_profile.json", "sql_evidence.json"] + \
+                    [f["file"] for f in (fig_info.get("figures") or [])]
+    for rel in _manifest_rel:
         p = os.path.join(out, rel)
         if os.path.isfile(p):
             files_meta.append({"path": rel, "sha256": sha256(p), "bytes": os.path.getsize(p)})
@@ -914,7 +1216,7 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
 
     report = build_report(clean, design, analysis, descriptive, dictionary,
                           values["interpretation"], values["uncertainty"], table_rel,
-                          contract_fields, env)
+                          contract_fields, env, supplementary, fig_info)
     write_text(os.path.join(out, "analysis_report.md"), report)
     write_text(os.path.join(out, "usage.md"), build_usage(env, design, analysis, values["status"]))
     # 补 report/usage 的哈希进 manifest
@@ -948,8 +1250,8 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
 def main():
     ap = argparse.ArgumentParser(description="Q2 统计分析与结果解读 · 端到端运行")
     ap.add_argument("--input", default="/input")
-    ap.add_argument("--work", default="work")
-    ap.add_argument("--out", default="output")
+    ap.add_argument("--work", default="/app/work")
+    ap.add_argument("--out", default="/app/output")
     ap.add_argument("--spec", default=None, help="显式设计 JSON（type/group_col/value_col/x/y）")
     ap.add_argument("--duplicate-policy", choices=["drop_exact", "flag_only"], default="drop_exact")
     ap.add_argument("--set", nargs="*", default=[], metavar="ROLE=REL", help="手动指定角色，如 table=Table_2.csv")
@@ -982,9 +1284,21 @@ def main():
             if os.path.isdir(d):
                 shutil.rmtree(d)
         res2 = run_pipeline(a.input, rep_work, rep_out, a.spec, overrides, a.duplicate_policy)
-        keys = ("clean_table.csv", "change_log.csv", "dropped_rows.csv", "missing_states.csv",
-                "field_profile.csv", "descriptive_stats.csv", "assumption_checks.csv",
-                "stats_results.json", "analysis_report.md", "usage.md", "result.json")
+        keys = ["clean_table.csv", "change_log.csv", "dropped_rows.csv", "missing_states.csv",
+                "field_profile.csv", "outlier_flags.csv", "descriptive_stats.csv",
+                "assumption_checks.csv", "stats_results.json", "supplementary.json",
+                "figures.json", "chart_selection.json", "analysis_report.md", "usage.md", "result.json"]
+        for _cand in ("correlation_matrix.csv", "supplementary_simple_models.csv", "group_outcomes.csv",
+                      "regression_coefficients.csv", "db_profile.json"):
+            if os.path.isfile(os.path.join(a.out, _cand)):
+                keys.append(_cand)
+        # 图文件动态加入逐字节比对
+        try:
+            _figj = json.load(open(os.path.join(a.out, "figures.json"), encoding="utf-8"))
+            keys += [f["file"] for f in (_figj.get("figures") or [])]
+        except Exception:
+            pass
+        keys = tuple(keys)
         same, diff = True, []
         for k in keys:
             p1, p2 = os.path.join(a.out, k), os.path.join(rep_out, k)

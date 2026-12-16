@@ -70,3 +70,17 @@ Iris 类数据常注入大小写/空白污染：`Iris-setosa` / ` Iris-setosa ` 
 | `missing_states.csv` | 缺失格清单：row, locator, field, raw, state |
 | `field_profile.csv` | 字段级盘点：类型、单位、有效/缺失 n、缺失率、异常标记数、状态计数 |
 | `outlier_flags.csv` | 异常值标记（只标记不改值）：row, locator, field, value, methods, robust_z, median, q1, q3 |
+
+
+## 6. v4 新增：SQLite 多表 / QC 限值 / SQL 查询
+
+- **只读连接**：`file:<abs>?mode=ro`，不写库、不改表；列全部 table/view 的行数与字段类型（`db_profile.json`）。
+- **主表选择**：行数最多的表；其余表：
+  - 若含 `lower/upper`（或 min/max）与可选 `unit`，且某一文本键列的取值可匹配主表字段名（规范化大小写/符号）→
+    作为该字段的 QC 限值/单位合并进清洗字典（仅补缺，不覆盖显式字典；合并来源写入 `dictionary_notes` 与 `db_profile.json`）。
+  - 不能匹配 → `role=auxiliary_unlinked`，写入 `uncertainty` 与 `db_profile.json`，不猜 JOIN。
+- **SQL 查询**：若 `case.json` 含 `sql/query/sql_query`、输入目录有 `.sql` 文件、或 `task.md` 有 fenced sql SELECT/WITH 块：
+  - 只执行只读 SELECT/WITH/PRAGMA；拒绝 INSERT/UPDATE/DELETE/DROP 等写操作；
+  - 查询结果当表做同一清洗/描述/识别流程；结果与 SQL 原文写 `sql_evidence.json`，`query_result.csv` 留档；
+  - 查询失败记录错误并回退主表（在 uncertainty 说明）或如实 failed。
+- 字段单位/QC 限值来自数据库时，字段表 `unit` 与 `physical_bounds` 对应的 out_of_range 仍照常逐格登记，不静默改值。

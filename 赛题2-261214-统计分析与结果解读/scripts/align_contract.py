@@ -32,40 +32,126 @@ def _norm(s: str) -> str:
 
 
 SEMANTIC = [
-    (("descript", "summarystat", "statistics", "summary", "描述"), "descriptive"),
-    (("method", "assumption", "design", "testused", "方法", "前提"), "method"),
-    (("effectsize", "effect", "效应量"), "effect_size"),
-    (("confidenceinterval", "confidence", "interval", "ci", "置信区间", "区间"), "confidence_interval"),
-    (("interpret", "conclusion", "explanation", "narrat", "解读", "结论", "解释"), "interpretation"),
-    (("stats", "statistics", "描述统计"), "descriptive"),
-    (("cleanedtable", "cleantable", "table", "清洗表"), "cleaned_table"),
-    (("changelog", "changes", "change", "transformlog", "变更"), "changes"),
-    (("rowaccounting", "rows", "行数"), "row_accounting"),
-    (("artifact", "file", "outputfile", "deliverable", "产物", "文件"), "artifacts"),
-    (("uncertain", "limitation", "caveat", "不确定", "限制"), "uncertainty"),
-    (("source", "evidence", "locator", "citation", "来源", "证据"), "sources"),
-    (("statsresult", "testresult", "tests", "results", "统计结果", "检验结果"), "results"),
-    (("report", "报告"), "analysis_report"),
-    (("verification", "verify", "复核"), "verification"),
-    (("code", "script", "复现代码"), "code_manifest"),
-    (("status", "状态"), "status"),
-    (("seed", "random", "种子"), "random_seed"),
-    (("version", "依赖", "environment"), "environment"),
+    (("summarystat", "summarystatistics", "descriptivestat", "descriptive"), ("descriptive", "descriptive_stats")),
+    (("visuali", "figure", "chart", "plot", "图", "可视化"), ("figures", "visualizations")),
+    (("dataquality", "quality", "cleaning", "清洗", "数据质量", "缺失"), ("data_quality", "cleaning_summary")),
+    (("supplement", "补充", "exploratory"), ("supplementary",)),
+    (("coefficient", "slope", "beta", "回归系数", "系数"), ("coefficients", "regression_coefficients", "results")),
+    (("rsquared", "r2", "决定系数"), ("r_squared", "effect_size_value", "effect_size")),
+    (("correlation", "corrcoef", "相关系数", "spearmanrho", "pearsonr"), ("correlation_coefficient", "effect_size_value", "effect_size")),
+    (("effectvalue", "effectsizevalue", "effectscalar"), ("effect_size_value", "effect_size")),
+    (("effectsize", "effect", "效应量"), ("effect_size", "effect_size_value")),
+    (("confidencelower", "cilower", "lowerbound", "下界", "下限"), ("ci_lower", "confidence_interval")),
+    (("confidenceupper", "ciupper", "upperbound", "上界", "上限"), ("ci_upper", "confidence_interval")),
+    (("confidenceinterval", "confidence", "interval", "ci", "置信区间", "区间"), ("confidence_interval",)),
+    (("sample", "样本量", "ntotal", "nrows", "样本数"), ("sample_size", "n_total", "row_accounting")),
+    (("pvalue", "p值", "显著性", "pval"), ("p_value", "results")),
+    (("teststatistic", "fstatistic", "statistic", "统计量"), ("test_statistic", "f_statistic", "results")),
+    (("degreesoffreedom", "freedom", "自由度", "df"), ("degrees_of_freedom", "results")),
+    (("method", "assumption", "design", "testused", "方法", "前提"), ("method",)),
+    (("interpret", "narrat", "解读", "解释"), ("interpretation", "conclusion")),
+    (("conclusion", "answer", "结论"), ("conclusion", "summary", "interpretation")),
+    (("summary", "摘要"), ("summary", "conclusion", "interpretation")),
+    (("cleanedtable", "cleantable", "cleaningtable", "清洗表"), ("cleaned_table",)),
+    (("changelog", "changes", "change", "transformlog", "变更", "清洗记录"), ("changes",)),
+    (("rowaccounting", "rows", "行数"), ("row_accounting", "sample_size")),
+    (("artifact", "file", "outputfile", "deliverable", "产物", "文件"), ("artifacts",)),
+    (("uncertain", "limitation", "caveat", "不确定", "限制"), ("uncertainty", "limitations")),
+    (("source", "evidence", "locator", "citation", "来源", "证据"), ("sources",)),
+    (("statsresult", "testresult", "results", "统计结果", "检验结果"), ("results", "method")),
+    (("reproduc", "复现"), ("reproducibility", "verification")),
+    (("verification", "verify", "复核"), ("verification", "reproducibility")),
+    (("report", "报告"), ("analysis_report", "interpretation")),
+    (("code", "script", "复现代码"), ("code_manifest",)),
+    (("status", "状态"), ("status",)),
+    (("seed", "random", "种子"), ("random_seed", "seed")),
+    (("version", "依赖", "environment", "环境"), ("environment", "package_versions")),
+    (("stats", "statistics", "统计"), ("descriptive", "results")),
 ]
 
 
+def _type_of(val) -> str:
+    if isinstance(val, bool):
+        return "boolean"
+    if isinstance(val, int):
+        return "integer"
+    if isinstance(val, float):
+        return "number"
+    if isinstance(val, str):
+        return "string"
+    if isinstance(val, dict):
+        return "object"
+    if isinstance(val, list):
+        return "array"
+    return "unknown"
+
+
+def _type_ok(val, t: str) -> bool:
+    t = (t or "unknown").lower()
+    if t in ("unknown", "", "any"):
+        return True
+    vt = _type_of(val)
+    if vt == "unknown" or val is None:
+        return False
+    if t in ("number", "numeric", "float", "double"):
+        return vt in ("number", "integer")
+    if t in ("integer", "int"):
+        return vt == "integer"
+    if t in ("string", "str", "text"):
+        return vt == "string"
+    if t in ("object", "dict", "map"):
+        return vt == "object"
+    if t in ("array", "list"):
+        return vt == "array"
+    if t in ("bool", "boolean"):
+        return vt == "boolean"
+    return True
+
+
 def enrich_values(contract: dict, values: dict) -> dict:
-    """为契约里出现的每个字段补上语义对应的真实值（不改原 values 语义键）。"""
+    """为契约里出现的每个字段补上语义对应的真实值（优先类型匹配，避免拿对象去填标量字段）。"""
     out = dict(values)
-    for name in contract:
+    # 先补几个易推导的标量槽（不影响原 values 键）
+    if "degrees_of_freedom" not in out:
+        _m = out.get("method") if isinstance(out.get("method"), dict) else {}
+        test = _m.get("test") if isinstance(_m.get("test"), dict) else {}
+        if test.get("df2") is not None:
+            out["degrees_of_freedom"] = f"({test.get('df1')}, {test.get('df2')})"
+        elif test.get("df") is not None:
+            out["degrees_of_freedom"] = test.get("df")
+        elif test.get("df1") is not None:
+            out["degrees_of_freedom"] = test.get("df1")
+    if "effect_size_lower" not in out:
+        es = out.get("effect_size") if isinstance(out.get("effect_size"), dict) else {}
+        out["effect_size_lower"] = es.get("ci_lower")
+        out["effect_size_upper"] = es.get("ci_upper")
+    for name, spec in contract.items():
         if name in out:
             continue
         low = _norm(name)
-        # 别名由 contract_adapter 处理；这里做语义槽
-        for keys, target in SEMANTIC:
+        want_t = (spec or {}).get("type") if isinstance(spec, dict) else None
+        if low in ("n", "nobs", "nobs", "ncount", "count", "量"):
+            for t in ("sample_size", "n_total"):
+                if t in out and _type_ok(out[t], want_t):
+                    out[name] = out[t]
+                    break
+            if name in out:
+                continue
+        for keys, targets in SEMANTIC:
             if any(k in low for k in keys):
-                if target in out:
-                    out[name] = out[target]
+                picked = None
+                fallback = None
+                for t in targets:
+                    if t in out and out[t] is not None:
+                        if fallback is None:
+                            fallback = out[t]
+                        if _type_ok(out[t], want_t):
+                            picked = out[t]
+                            break
+                if picked is not None:
+                    out[name] = picked
+                elif fallback is not None and (want_t in (None, "unknown")):
+                    out[name] = fallback
                 break
     return out
 
@@ -106,8 +192,7 @@ def main():
     a = ap.parse_args()
     rp = a.report or os.path.join(os.path.dirname(os.path.abspath(a.out)), "_contract_report.json")
     result, report = align(a.case, a.values, a.out, a.artifacts, rp)
-    print(f"契约字段 {len(report['contract_fields'])} 个；来自 values {len(report['filled_from_values'])}，"
-          f"语义/别名 {len(report['filled_from_values']) - len([k for k in report['filled_from_values'] if k in json.load(open(a.values, encoding='utf-8'))]) if False else ''}"
+    print(f"契约字段 {len(report['contract_fields'])} 个；来自 values/语义 {len(report['filled_from_values'])}，"
           f"默认 {len(report['defaulted_by_type'])}，缺失 {len(report['missing'])}")
     if report["defaulted_by_type"]:
         print("按类型补默认值（需换成真实值）:", ", ".join(report["defaulted_by_type"]))

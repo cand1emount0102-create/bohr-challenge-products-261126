@@ -74,6 +74,40 @@ def recompute_test(test_name: str, clean_rows: list[dict], records: list[dict], 
     """从 clean_table 重新构造数组，独立调用 scipy 复算主检验。"""
     design = sr.get("design") or {}
     name = test_name
+    if name == "multiple_linear_regression" or design.get("type") == "regression":
+        ycol = design.get("y")
+        preds = design.get("predictors") or ([design.get("x")] if isinstance(design.get("x"), str) else [])
+        xs, ys = [], []
+        for r in clean_rows:
+            yv = r.get(ycol)
+            vals = [r.get(c) for c in preds]
+            if isinstance(yv, (int, float)) and all(isinstance(v, (int, float)) for v in vals):
+                ys.append(float(yv)); xs.append([float(v) for v in vals])
+        x = np.asarray(xs, float); y = np.asarray(ys, float)
+        n, k = len(y), len(preds)
+        X = np.column_stack([np.ones(n), x])
+        beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+        resid = y - X @ beta
+        sse = float((resid ** 2).sum()); sst = float(((y - y.mean()) ** 2).sum())
+        ssr = sst - sse; r2 = 1 - sse / sst
+        F = (ssr / k) / (sse / (n - k - 1))
+        p = float(stats.f.sf(F, k, n - k - 1))
+        return {"stat": float(F), "p": p, "effect": float(r2), "kind": "r2"}
+    if name in ("one_sample_t", "one_sample_wilcoxon") or design.get("type") == "one_sample":
+        vc = design.get("value_col") or design.get("y")
+        mu0 = float(design.get("mu0", 0.0))
+        alt = design.get("alternative") or "two-sided"
+        vals = np.asarray([float(r[vc]) for r in clean_rows if isinstance(r.get(vc), (int, float))])
+        if name == "one_sample_t":
+            t, p = stats.ttest_1samp(vals, mu0, alternative=alt)
+            eff = float((vals.mean() - mu0) / vals.std(ddof=1))
+            return {"stat": float(t), "p": float(p), "effect": eff, "kind": "dz"}
+        w, p = stats.wilcoxon(vals - mu0, alternative=alt, zero_method="wilcox")
+        d = vals - mu0; nz = d[d != 0]
+        ranks = stats.rankdata(np.abs(nz))
+        rp, rm = float(ranks[nz > 0].sum()), float(ranks[nz < 0].sum())
+        eff = (rp - rm) / (rp + rm) if rp + rm > 0 else 0.0
+        return {"stat": float(w), "p": float(p), "effect": eff, "kind": "rb"}
     if name == "pearson_r":
         x = [r[design["x"]] for r in clean_rows if r.get(design["x"]) is not None and r.get(design["y"]) is not None]
         y = [r[design["y"]] for r in clean_rows if r.get(design["x"]) is not None and r.get(design["y"]) is not None]
@@ -303,12 +337,16 @@ def verify(out_dir: str, work_dir: str | None = None) -> dict:
         add(checks, "test.recompute", (sr.get("analysis") or {}).get("status") != "success",
             "未执行推断检验（已如实标 partial/failed）")
 
-    # CI 自洽
+    # CI 自洽（任务只要求描述统计且未做推断时不要求 CI）
     ci = (sr.get("analysis") or {}).get("confidence_interval") or {}
     lo, hi, est = ci.get("lower"), ci.get("upper"), ci.get("estimate")
-    ci_ok = (lo is not None and hi is not None and est is not None and lo <= hi and lo - 1e-9 <= est <= hi + 1e-9)
-    add(checks, "confidence_interval.self_consistent", bool(ci_ok),
-        f"CI=[{lo}, {hi}], estimate={est}")
+    if design.get("type") == "descriptive_only":
+        add(checks, "confidence_interval.self_consistent", lo is None and hi is None,
+            f"描述性任务未做推断，不产推断 CI：{lo}..{hi}")
+    else:
+        ci_ok = (lo is not None and hi is not None and est is not None and lo <= hi and lo - 1e-9 <= est <= hi + 1e-9)
+        add(checks, "confidence_interval.self_consistent", bool(ci_ok),
+            f"CI=[{lo}, {hi}], estimate={est}")
     eff = (sr.get("analysis") or {}).get("effect_size") or {}
     if eff.get("ci_lower") is not None and eff.get("value") is not None:
         e_ok = eff["ci_lower"] <= eff["value"] <= eff["ci_upper"]

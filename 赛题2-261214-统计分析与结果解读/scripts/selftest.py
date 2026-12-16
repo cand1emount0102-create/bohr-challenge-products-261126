@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Q2 Skill 自测夹具：一好一坏/边界场景，不上传平台、不花额度。
 
-覆盖 15 项：
+覆盖 20 项：
   1 Student t（正态+方差齐）
   2 Welch t（方差不齐）
   3 Mann-Whitney U（小样本非正态）
@@ -18,6 +18,11 @@
  13 异常值只标记 + 剔除后敏感性对照 + 均值/配对效应量置信区间
  14 JSON-Schema 风格契约（type/properties/required）适配
  15 高缺失告警阈值 + SQLite 多表选择与只读连接
+ 16 任务意图门控（纯描述不推断）+ 多元线性回归（系数/诊断/R² CI）
+ 17 单样本 t / Wilcoxon + 效应量与区间
+ 18 补充分析（相关矩阵/单变量 OLS）+ 确定性配图
+ 19 SQLite QC 限值合并 + 只读查询拒绝写语句
+ 20 契约 v4：标量/数组/对象类型感知落位
 """
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ sys.path.insert(0, HERE)
 import stats_core as sc  # noqa: E402
 import contract_adapter as ca  # noqa: E402
 import align_contract  # noqa: E402
+import viz  # noqa: E402
 
 RNG = np.random.default_rng(20261214)
 
@@ -452,10 +458,152 @@ def test_high_missing_and_sqlite():
                  f"hm={[(x['field'], x['severity']) for x in hm]} table={tbl['meta'].get('table_chosen')} tables={len(tbl['meta'].get('tables', []))}")
 
 
+
+
+def test_intent_and_regression():
+    recs, clean = multi_group_data(16)
+    clean["dictionary"]["roles"] = {"group": "group", "value": "target_metric"}
+    d_desc = sc.detect_design(clean, "请给出描述统计与数据质量检查，不要求推断检验。")
+    d_inf = sc.detect_design(clean, "比较三组 value 是否存在差异。")
+    r = np.random.default_rng(161)
+    n = 140
+    x1 = r.normal(10, 2, n); x2 = r.uniform(0, 5, n)
+    y = 2.0 * x1 - 1.5 * x2 + r.normal(0, 1.0, n)
+    recs2 = [{"x1": float(x1[i]), "x2": float(x2[i]), "y": float(y[i])} for i in range(n)]
+    clean2 = make_clean(recs2, {"x1": "numeric", "x2": "numeric", "y": "numeric"},
+                        units={"x1": "u1", "x2": "u2", "y": "u3"})
+    dreg = {"type": "regression", "predictors": ["x1", "x2"], "y": "y",
+            "approach": "explicit_spec", "rationale": "test"}
+    res = sc.analyze_regression(clean2, dreg)
+    coefs = {c["term"]: c for c in res.get("coefficients", [])}
+    ok = (d_desc["type"] == "descriptive_only" and d_desc["approach"] == "task_intent_descriptive"
+          and d_inf["type"] == "multi_group"
+          and res["status"] == "success" and res["test_name"] == "multiple_linear_regression"
+          and abs(coefs["x1"]["estimate"] - 2.0) < 0.25 and abs(coefs["x2"]["estimate"] + 1.5) < 0.25
+          and res["effect_size"]["type"] == "r_squared" and res["effect_size"]["value"] > 0.85
+          and res["effect_size"]["ci_lower"] <= res["effect_size"]["value"] <= res["effect_size"]["ci_upper"]
+          and res["assumptions"]["homoscedasticity"].get("p_value") is not None)
+    return check("16 任务意图门控（纯描述不推断）+ 多元线性回归（系数/诊断/R² CI）", ok,
+                 f"desc={d_desc['type']}/{d_desc['approach']} inf={d_inf['type']} "
+                 f"b1={coefs.get('x1',{}).get('estimate')} b2={coefs.get('x2',{}).get('estimate')} "
+                 f"R2={res.get('effect_size',{}).get('value')}")
+
+
+def test_one_sample():
+    r = np.random.default_rng(171)
+    normal_vals = r.normal(20.5, 2.0, 40)
+    recs = [{"v": float(x)} for x in normal_vals]
+    clean = make_clean(recs, {"v": "numeric"}, units={"v": "cm"})
+    rn = sc.analyze_one_sample(clean, {"type": "one_sample", "value_col": "v", "mu0": 20.0})
+    skew_vals = r.exponential(2.0, 80) + 1.0
+    recs2 = [{"v": float(x)} for x in skew_vals]
+    clean2 = make_clean(recs2, {"v": "numeric"}, units={"v": "cm"})
+    rs = sc.analyze_one_sample(clean2, {"type": "one_sample", "value_col": "v", "mu0": 5.0})
+    ok = (rn["status"] == "success" and rn["test_name"] in ("one_sample_t", "one_sample_wilcoxon")
+          and rs["status"] == "success" and rs["test_name"] == "one_sample_wilcoxon"
+          and rn["confidence_interval"]["lower"] <= rn["confidence_interval"]["estimate"] <= rn["confidence_interval"]["upper"]
+          and rs["confidence_interval"]["lower"] <= rs["confidence_interval"]["estimate"] <= rs["confidence_interval"]["upper"]
+          and rs["effect_size"]["ci_lower"] <= rs["effect_size"]["value"] <= rs["effect_size"]["ci_upper"])
+    return check("17 单样本 t / Wilcoxon + 效应量与区间", ok,
+                 f"normal={rn['test_name']} skew={rs['test_name']} "
+                 f"diff={rn['confidence_interval']['estimate']:.4g} ci=[{rn['confidence_interval']['lower']:.4g},{rn['confidence_interval']['upper']:.4g}]")
+
+
+def test_supplementary_and_viz():
+    r = np.random.default_rng(181)
+    n = 80
+    a = r.normal(0, 1, n); b = 0.7 * a + r.normal(0, 0.7, n); c = r.normal(0, 1, n)
+    recs = [{"a": float(a[i]), "b": float(b[i]), "c": float(c[i])} for i in range(n)]
+    clean = make_clean(recs, {"a": "numeric", "b": "numeric", "c": "numeric"},
+                       units={"a": "cm", "b": "g", "c": "s"})
+    design = {"type": "correlation", "x": "a", "y": "b", "approach": "explicit_spec", "rationale": "t"}
+    analysis = sc.analyze_correlation(clean, design)
+    desc = {"columns": {"a": {"unit": "cm"}, "b": {"unit": "g"}, "c": {"unit": "s"}}}
+    sup = sc.supplementary_analyses(clean, design, analysis, desc)
+    cm = sup.get("correlation_matrix") or []
+    sm = sup.get("simple_models") or []
+    has_ab = any({p["x"], p["y"]} == {"a", "b"} for p in cm)
+    with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+        f1 = viz.generate_figures(clean, design, analysis, desc, td1, clean["dictionary"])
+        f2 = viz.generate_figures(clean, design, analysis, desc, td2, clean["dictionary"])
+        same_bytes = True
+        names1 = [f["file"] for f in f1.get("figures") or []]
+        if names1:
+            for fn in names1:
+                if open(os.path.join(td1, fn), "rb").read() != open(os.path.join(td2, fn), "rb").read():
+                    same_bytes = False
+        else:
+            same_bytes = False
+    ok = (analysis["status"] == "success" and len(cm) >= 3 and has_ab and len(sm) >= 2
+          and f1.get("available") is True and len(names1) >= 2 and same_bytes
+          and len((f1.get("chart_selection") or {}).get("principle") or []) >= 4)
+    return check("18 补充分析（相关矩阵/单变量OLS）+ 确定性配图", ok,
+                 f"cm={len(cm)} sm={len(sm)} figs={names1} same_bytes={same_bytes}")
+
+
+def test_sqlite_qc_query():
+    import sqlite3
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "lab.sqlite")
+        con = sqlite3.connect(p)
+        con.execute("CREATE TABLE samples (id TEXT, batch TEXT, conc REAL, ph REAL)")
+        con.executemany("INSERT INTO samples VALUES (?,?,?,?)", [
+            ("1", "B1", 10.0, 7.0), ("2", "B1", None, 7.2),
+            ("3", "B2", 150.0, 6.8), ("4", "B2", 20.0, 15.0)])
+        con.execute("CREATE TABLE qc_limits (measure TEXT, lower REAL, upper REAL, unit TEXT)")
+        con.executemany("INSERT INTO qc_limits VALUES (?,?,?,?)", [
+            ("conc", 0.0, 100.0, "mg/L"), ("ph", 0.0, 14.0, "pH")])
+        con.commit(); con.close()
+        tbl = sc.read_sqlite(p)
+        lim = tbl["meta"].get("db_qc_limits") or {}
+        aux = (tbl["meta"].get("db_profile") or {}).get("auxiliary") or []
+        clean = sc.clean_dataset(p, sc.load_dictionary(None), table_label="lab.sqlite")
+        d = clean["dictionary"]
+        oob = clean["out_of_bounds"]
+        q = sc.query_sqlite(p, "SELECT batch, AVG(conc) AS m FROM samples GROUP BY batch ORDER BY batch")
+        rejected = False
+        try:
+            sc.query_sqlite(p, "DELETE FROM samples")
+        except ValueError:
+            rejected = True
+        ok = (tbl["meta"]["table_chosen"] == "samples" and "conc" in lim and lim["conc"]["upper"] == 100.0
+              and any(x["table"] == "qc_limits" and x.get("role") == "qc_limits_or_lookup" for x in aux)
+              and d["units"].get("conc") == "mg/L" and d["bounds"].get("conc") == [0.0, 100.0]
+              and len(oob) == 2 and len(q["rows"]) == 2 and rejected
+              and clean["row_accounting"]["raw_rows"] == 4)
+    return check("19 SQLite QC 限值合并 + 只读查询拒绝写语句", ok,
+                 f"limit_keys={list(lim)} aux={[a.get('table') for a in aux]} "
+                 f"units={d.get('units')} bounds={d.get('bounds')} oob={len(oob)} qrows={len(q['rows'])} reject={rejected}")
+
+
+def test_contract_v4_aliases():
+    case = {"case_id": "c-v4", "output_contract": {
+        "sample_size": {"type": "number"}, "p_value": {"type": "number"},
+        "visualizations": {"type": "array"}, "data_quality": {"type": "object"},
+        "conclusion": {"type": "string"}, "summary_stats": {"type": "object"},
+        "coefficients": {"type": "array"},
+    }}
+    values = {"sample_size": 42, "p_value": 0.012, "figures": [{"file": "a.png"}],
+              "data_quality": {"missing": 0}, "conclusion": "结论", "summary": "摘要",
+              "descriptive": {"columns": {}}, "coefficients": [{"term": "x"}]}
+    contract, src = ca.find_contract(case)
+    v2 = align_contract.enrich_values(contract or {}, values)
+    result, rep = ca.build_result(case, v2, [], contract or {})
+    ok = (not rep["defaulted_by_type"] and not rep["missing"]
+          and result["sample_size"] == 42 and result["p_value"] == 0.012
+          and isinstance(result["visualizations"], list) and len(result["visualizations"]) == 1
+          and result["data_quality"]["missing"] == 0 and result["conclusion"] == "结论"
+          and "columns" in result["summary_stats"] and result["coefficients"][0]["term"] == "x")
+    return check("20 契约 v4：标量/数组/对象类型感知落位", ok,
+                 f"defaulted={rep['defaulted_by_type']} missing={rep['missing']} keys={sorted((contract or {}).keys())}")
+
+
 TESTS = [test_student_t, test_welch_t, test_mann_whitney, test_anova, test_kw, test_paired,
          test_correlation, test_cleaning, test_degenerate, test_detect_design,
          test_categorical, test_contract, test_outliers_ci, test_contract_json_schema,
-         test_high_missing_and_sqlite]
+         test_high_missing_and_sqlite, test_intent_and_regression, test_one_sample,
+         test_supplementary_and_viz, test_sqlite_qc_query, test_contract_v4_aliases]
+
 
 
 def main():
