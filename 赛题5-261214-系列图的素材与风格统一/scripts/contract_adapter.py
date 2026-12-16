@@ -7,7 +7,7 @@
 第二期 10 道题的题面都要求 `/app/output/result.json` 包含
 "case_id + 本案例 output_contract 规定的全部输出字段"，
 但 output_contract 的具体字段**只在评测容器里随 /input/case.json 下发**，
-在本机拿不到（已核实：/api 无资源下载端点、task.md 也不含契约正文）。
+在本机拿不到（已核实：/api 无资源下载端点，task.md 也不含契约正文）。
 
 所以不能把字段名写死在 Skill 里，必须运行时读取、动态对齐。
 本脚本做三件事：
@@ -23,7 +23,7 @@
         --artifacts /app/output/fig1.svg /app/output/fig1.png
 
     # values.json 就是你自己算出来的东西，键名尽量贴近契约字段名：
-    # {"summary": "均值 5.1cm", "metrics": {...}, "cleaned_table": "outputs/clean.csv", ...}
+    # {"summary": "...", "metrics": {...}, "cleaned_table": "outputs/clean.csv", ...}
 
     python contract_adapter.py --demo        # 自测：伪造三种契约形态，检查都能对齐
 
@@ -148,6 +148,7 @@ def _guess_type(spec) -> str:
                 return t
     return "unknown"
 
+
 # ---------------------------------------------------------------- 填充
 
 ALIASES = {
@@ -227,6 +228,7 @@ def build_result(case: dict, values: dict, artifacts: list[str], contract: dict)
                 "defaulted 中的字段是占位默认值，交付前应替换为真实结果。",
     }
     return result, report
+
 
 # ---------------------------------------------------------------- 自测
 
