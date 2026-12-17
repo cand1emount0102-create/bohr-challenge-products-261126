@@ -165,6 +165,40 @@ def draw_box_strip(ax, panel, rows, plan, stats, channels, font_info):
         lo, hi = min(allv), max(allv)
         span = (hi - lo) or max(1e-9, abs(hi) * 0.1 or 1.0)
         ax.set_ylim(lo - 0.08 * span, hi + 0.10 * span)
+    # 显著性括号：面板数 ≤6 且 2–5 组时，对两两比较（Holm 校正 p）绘制括号与星号；多面板不画以免遮挡
+    n_panels_all = len(plan.get("variables", {}).get("panels") or [])
+    test_blk = blk.get("test") or {}
+    sig_pair = []
+    if 2 <= len(groups) <= 5 and (test_blk.get("name") not in ("descriptive_only", "unavailable", None)):
+        raw_pairs = test_blk.get("pairwise") or []
+        if raw_pairs:
+            for q in raw_pairs:
+                if q.get("p_adj_holm") is not None:
+                    sig_pair.append((q.get("g1"), q.get("g2"), float(q["p_adj_holm"])))
+        elif len(groups) == 2 and test_blk.get("p") is not None:
+            sig_pair.append((groups[0], groups[1], float(test_blk["p"])))
+    draw_sig = bool(sig_pair) and n_panels_all <= 6
+    if draw_sig and allv:
+        def _gidx(g):
+            return groups.index(g) if g in groups else None
+        items = []
+        for g1, g2, pv in sig_pair:
+            i1, i2 = _gidx(g1), _gidx(g2)
+            if i1 is None or i2 is None or i1 == i2:
+                continue
+            a, b = min(i1, i2), max(i1, i2)
+            items.append((a, b, pv))
+        items.sort(key=lambda t: (t[1] - t[0], t[0], t[1]))
+        step = 0.105 * span
+        cur = hi + 0.14 * span
+        for a, b, pv in items:
+            stars = "***" if pv < 0.001 else "**" if pv < 0.01 else "*" if pv < 0.05 else "ns"
+            ax.plot([a, a, b, b], [cur - 0.02 * span, cur, cur, cur - 0.02 * span],
+                    color="#444444", linewidth=0.6, clip_on=False, zorder=4)
+            ax.text((a + b) / 2.0, cur + 0.008 * span, stars, ha="center", va="bottom",
+                    fontsize=7.0, color="#222222", zorder=5)
+            cur += step
+        ax.set_ylim(lo - 0.08 * span, cur + 0.03 * span)
     pl = _plabel(plan, pid)
     dense = len(plan.get("variables", {}).get("panels") or []) > 6
     phrase = _test_phrase(blk.get("test") or {})

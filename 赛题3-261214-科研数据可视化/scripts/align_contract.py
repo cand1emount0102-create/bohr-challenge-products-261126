@@ -34,20 +34,26 @@ from vizlib import ensure_dir, relpath, sha256_file, write_json, read_json  # no
 SLOTS = {
     "figures": ["figures", "figure", "figures_paths", "figure_paths", "figure_files", "charts",
                 "plots", "visualizations", "chart_files", "output_figures", "image_files",
+                "figure_outputs", "figure_list", "chart_paths", "plot_files", "image_paths",
                 "图件", "图", "图表", "图片", "图像"],
     "code": ["code", "plot_code", "plotting_code", "drawing_code", "script", "scripts",
              "code_path", "script_path", "plot_script", "implementation_code", "source_code",
+             "figure_code", "generated_code", "code_file", "plotting_script", "drawing_script",
              "绘图代码", "代码", "脚本"],
     "caption": ["caption", "figure_caption", "captions", "caption_path", "figure_legend",
-                "legend_text", "caption_text", "图注", "图题", "说明文字"],
+                "legend_text", "caption_text", "figure_caption_text", "caption_file", "legend",
+                "图注", "图题", "说明文字"],
     "encoding": ["encoding", "visual_encoding", "encoding_mapping", "encodings", "aesthetics",
-                 "visual_mapping", "channel_mapping", "mapping", "视觉编码", "编码", "编码映射"],
+                 "visual_mapping", "channel_mapping", "mapping", "visual_encoding_notes",
+                 "encoding_spec", "encoding_table", "视觉编码", "编码", "编码映射"],
     "chart_selection": ["chart_selection", "chart_type", "chart_choice", "selection",
                         "chart_rationale", "chart_recommendation", "图型选择", "图表选择", "选型"],
     "statistics": ["statistics", "stats", "statistical_results", "test_results", "summary_stats",
                    "statistical_summary", "检验结果", "统计结果", "统计"],
     "data_preparation": ["data_preparation", "data_cleaning", "cleaning", "preparation",
-                         "data_quality", "quality_report", "cleaning_report", "数据处理", "清洗"],
+                         "data_quality", "quality_report", "cleaning_report", "qc_log",
+                         "quality_log", "prep_log", "cleaning_log", "preprocessing",
+                         "数据处理", "清洗"],
     "verification": ["verification", "self_check", "checks", "audit", "consistency_checks",
                      "validation", "preflight", "verify", "复核", "自检", "校验"],
     "summary": ["summary", "conclusion", "abstract", "answer", "key_findings", "findings",
@@ -78,7 +84,7 @@ def resolve_slot(field: str) -> str | None:
     for slot, keys in SLOTS.items():
         for k in keys:
             kk = k.casefold()
-            if kk and (kk in low or low in kk) and abs(len(kk) - len(low)) <= 14:
+            if kk and (kk in low or low in kk) and abs(len(kk) - len(low)) <= 24:
                 return slot
     ft = tokens(field)
     best, best_hit = None, 0
@@ -87,6 +93,32 @@ def resolve_slot(field: str) -> str | None:
         if hit > best_hit:
             best, best_hit = slot, hit
     return best if best_hit else None
+
+
+# 描述文本兜底（部分契约字段名很新，但 description 会写清所需内容）
+DESC_HINTS = [
+    (("绘图代码", "作图代码", "plot code", "plotting code", "figure code", "script"), "code"),
+    (("图注", "图题", "caption", "legend"), "caption"),
+    (("图件", "图形文件", "图片", "figure", "chart", "plot file", "svg", "png", "pdf"), "figures"),
+    (("视觉编码", "编码", "encoding", "aesthetic", "mapping"), "encoding"),
+    (("选型", "推荐图型", "chart selection", "chart choice", "recommendation", "rationale"), "chart_selection"),
+    (("统计", "检验", "statistic", "test result"), "statistics"),
+    (("清洗", "预处理", "数据质量", "clean", "preprocess", "quality"), "data_preparation"),
+    (("复核", "校验", "自检", "verif", "validation", "audit", "check"), "verification"),
+    (("变更", "改动", "日志", "change log", "change_log", "modification", "transform"), "changes"),
+    (("不确定", "局限", "风险", "uncertain", "limitation", "caveat"), "uncertainty"),
+    (("来源", "证据", "source", "provenance", "evidence"), "sources"),
+]
+
+
+def _slot_from_desc(desc: str) -> str | None:
+    d = str(desc or "").casefold()
+    if not d:
+        return None
+    for words, slot in DESC_HINTS:
+        if any(w in d for w in words):
+            return slot
+    return None
 
 
 def _default_for(t: str):
@@ -100,7 +132,7 @@ def build(case: dict, values: dict, out_dir: str, artifacts: list[str]) -> tuple
     result: dict = {}
     filled, defaulted, unresolved, mapping = [], [], [], {}
     for name, spec in contract.items():
-        slot = resolve_slot(name)
+        slot = resolve_slot(name) or _slot_from_desc(spec.get("desc"))
         val, how = None, ""
         if slot and slot in values and values[slot] is not None:
             val, how = values[slot], f"semantic:{slot}"

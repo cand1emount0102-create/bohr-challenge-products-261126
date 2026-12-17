@@ -23,7 +23,8 @@
 3. 任务文本关键词打分定目的（比较/分布/相关/趋势/构成/多变量）；强多变量词（相关矩阵/热图/PCA/多变量+≥3 指标）优先于泛化的"相关/关系"。关系类若含明确目标变量（strength/target/response 等列名线索或"预测/对…的影响"语境）：≥3 个预测变量 → `heatmap_corr` 全数值矩阵并输出与目标 |r| 排序；1–2 个预测变量 → `scatter_trend`（目标为 y）。
 4. 长表识别：恰好 1 个数值列 + ≥2 个分类列 → 用列名提示（group/treatment… vs measure/metric/variable…）区分分组列与指标列，按指标分面（`format=long`）。
 5. 任务里点名的字段（列名或字典中英文标签）优先进入面板；未点名则全部数值指标上分面（7–16 个用 3/4 列紧凑小多图网格全部绘制，>16 个前 16 入图且其余列入 `notes` + 全套统计表，不静默截断）。
-6. 输出 `work/plot_plan.json`（图型、面板、标签/单位、统计约定、导出规格、`selection.why` 与 `selection.rejected`）。
+6. **显式图型要求优先**：任务文本点名"箱线图/柱状图/散点图/热图/折线图/直方图/堆叠图"（含英文同义词）且数据结构支持时，覆盖自动推断并在 `notes` 写覆盖理由；不支持时保留自动图型并在 `uncertainty` 说明冲突。
+7. 输出 `work/plot_plan.json`（图型、面板、标签/单位、统计约定、导出规格、`selection.why` 与 `selection.rejected`）。
 
 ## 3. 被拒图型理由的写法（写入 chart_selection.json）
 
@@ -46,3 +47,7 @@
  "title": "Strength vs age", "export": {"png_dpi": 600}}
 ```
 完整字段见 `templates/plot_plan.template.json`。
+
+## 显著性标注策略
+- 箱线图（面板 ≤6、2–5 组）：组上方括号 + 星号（*** p_adj<0.001 / ** <0.01 / * <0.05 / ns）；三组及以上基于 Mann-Whitney U + Holm 校正 p，两组用主检验 p；图注必须定义阈值并指向 `stats/pairwise_tests.csv`。
+- 多指标小多图（>6 面板）：不画括号以免遮挡，数值只在统计表，图注明说。

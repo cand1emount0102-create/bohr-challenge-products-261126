@@ -378,6 +378,74 @@ def build_auto_plan(work_dir: str) -> dict:
                     "reason": "没有可用于作图的数值字段（可能整列缺失或均为文本）",
                     "profile_fields": [p["field"] for p in profile]}
 
+    # ---------- 显式图型要求（任务文本点名图型时覆盖自动推断） ----------
+    tl_req = (task_text or "").lower()
+    CHART_REQ = [
+        (("箱线图", "箱式图", "box plot", "boxplot", "box-and-whisker"), "box_strip", "箱线图"),
+        (("直方图", "密度图", "histogram", "density plot", "density chart"), "histogram_density", "直方图/密度图"),
+        (("散点图", "scatter plot", "scatterplot", "scatter"), "scatter_trend", "散点图"),
+        (("热图", "heatmap", "heat map", "相关矩阵", "相关性矩阵", "correlation matrix"), "heatmap_corr", "相关热图"),
+        (("折线图", "趋势图", "line chart", "line plot", "line graph"), "line_series", "折线图"),
+        (("堆叠图", "堆叠条形", "构成图", "stacked bar", "stacked chart"), "stacked_bar", "堆叠条形图"),
+        (("条形图", "柱状图", "均值柱", "bar chart", "bar graph", "column chart", "bar plot"), "bar_error", "均值±SD 条形图"),
+    ]
+    req_ct, req_word = None, None
+    for words, ct_req, label_req in CHART_REQ:
+        if any(w in tl_req for w in words):
+            req_ct, req_word = ct_req, label_req
+            break
+    if req_ct is not None and req_ct != chart_type:
+        auto_ct = chart_type
+        applied = None
+        if req_ct == "box_strip" and group is not None and usable_numeric:
+            chosen = [p["field"] for p in usable_numeric] if not num_mentions else list(num_mentions)
+            chart_type, x_field, y_fields, purpose_eff = "box_strip", group["field"], chosen[:16], "comparison"
+            orientation = "v"
+            panel_defs = []
+            applied = True
+        elif req_ct == "bar_error" and group is not None and usable_numeric:
+            chosen = [p["field"] for p in usable_numeric] if not num_mentions else list(num_mentions)
+            chart_type, x_field, y_fields, purpose_eff = "bar_error", group["field"], [chosen[0]], "comparison"
+            orientation = "h" if group["unique_count"] > 10 else "v"
+            panel_defs = [{"id": "a", "variable": chosen[0]}]
+            applied = True
+        elif req_ct == "scatter_trend" and len(usable_numeric) >= 2:
+            if target_col is not None and predictors:
+                x_field, y_fields = predictors[0], [target_col["field"]]
+            elif len(num_mentions) >= 2:
+                x_field, y_fields = num_mentions[0], [num_mentions[1]]
+            else:
+                x_field, y_fields = usable_numeric[0]["field"], [usable_numeric[1]["field"]]
+            chart_type, purpose_eff, panel_defs, orientation = "scatter_trend", "relationship", [], "v"
+            applied = True
+        elif req_ct == "heatmap_corr" and len(usable_numeric) >= 3:
+            chart_type, x_field, purpose_eff, panel_defs, orientation = "heatmap_corr", None, "multivariate", [], "v"
+            y_fields = [p["field"] for p in usable_numeric]
+            applied = True
+        elif req_ct == "line_series" and dt_cols and usable_numeric:
+            x_field = (dt_mentions or [dt_cols[0]["field"]])[0]
+            y_fields = [(num_mentions or [usable_numeric[0]["field"]])[0]]
+            chart_type, purpose_eff, panel_defs, orientation = "line_series", "trend", [], "v"
+            applied = True
+        elif req_ct == "histogram_density" and usable_numeric:
+            x_field = (num_mentions or [usable_numeric[0]["field"]])[0]
+            y_fields = [x_field]
+            chart_type, purpose_eff, panel_defs, orientation = "histogram_density", "distribution", [], "v"
+            applied = True
+        elif req_ct == "stacked_bar" and len(cat_valid) >= 2:
+            x_field = group["field"] if group is not None else cat_valid[0]["field"]
+            second = (cat_mentions[1] if len(cat_mentions) >= 2 else
+                      next((c["field"] for c in cat_valid if c["field"] != x_field), None))
+            if second is not None:
+                y_fields = [second]
+                chart_type, purpose_eff, panel_defs, orientation = "stacked_bar", "composition", [], "v"
+                applied = True
+        if applied:
+            notes.append(f"任务明确要求图型（{req_word}）→ 采用 {chart_type}（覆盖自动推断 {auto_ct}）")
+        else:
+            notes.append(f"任务提到图型（{req_word}），但当前数据结构不支持该图型（{auto_ct} 更合适）→ 保留自动选择并在 uncertainty 说明")
+            uncertainty.append(f"任务文本提到“{req_word}”，但数据字段（数值 {len(usable_numeric)} 个 / 分类 {len(cat_valid)} 个 / 时间 {len(dt_cols)} 个）不足以直接绘制该图型，已改用 {chart_type} 并在图注说明理由")
+
     if not y_fields:
         return {"schema": "viz-plan/1", "status": "failed", "reason": "未能确定要绘制的数值字段"}
 

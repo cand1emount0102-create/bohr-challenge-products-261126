@@ -378,9 +378,21 @@ def make_caption_text(plan: dict, stats: dict, prep: dict, meta: dict, enc: dict
             else:
                 ptxt += " 两组比较的显著性即上述主检验结果（无需再做事后校正）。"
             parts.append(ptxt)
-        L.append("**统计检验与显著性：** " + " ".join(parts)
-                 + " α = 0.05。图内在各面板标题标注主检验名称与 p 值，不绘制显著性星号/括号（避免与效应量混淆）；"
-                 "两两比较的未校正 p、Holm 校正 p 与是否拒绝原假设逐行见 stats/pairwise_tests.csv。\n")
+        _sig_draw = False
+        _b0 = stats["panels"].get(labels["panels"][0]["id"], {}) if labels.get("panels") else {}
+        _t0 = _b0.get("test") or {}
+        _g0 = _b0.get("group_order") or []
+        if ct == "box_strip" and len(labels.get("panels") or []) <= 6 and 2 <= len(_g0) <= 5 \
+                and _t0.get("name") not in ("descriptive_only", "unavailable", None):
+            _sig_draw = bool(_t0.get("pairwise")) or len(_g0) == 2
+        if _sig_draw:
+            _sig_txt = ("图内在各面板上方用括号标注两两比较显著性星号（*** p_adj<0.001，** p_adj<0.01，* p_adj<0.05，ns 不显著；"
+                        "三组及以上基于 Mann-Whitney U + Holm 校正 p，两组为对应主检验 p），精确数值见 stats/pairwise_tests.csv；"
+                        "多指标小多图（>6 面板）为防遮挡不画括号，数值同样在统计表。")
+        else:
+            _sig_txt = ("图内在各面板标题标注主检验名称与 p 值，本图不绘制显著性星号/括号（多面板或非比较图型避免遮挡；"
+                        "两两比较的精确 p 值见 stats/pairwise_tests.csv）。")
+        L.append("**统计检验与显著性：** " + " ".join(parts) + " α = 0.05。" + _sig_txt + "\n")
         if ct == "box_strip" and len(labels.get("panels") or []) > 6:
             _rk = []
             for _pl in labels["panels"]:

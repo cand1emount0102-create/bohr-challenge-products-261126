@@ -549,6 +549,85 @@ def test21_target_aware_relationship(tmp):
     return "多预测变量 vs 目标变量：全数值相关矩阵 + 与目标 |r| 排序 CSV/图注（不任意挑两列）"
 
 
+def test22_explicit_chart_request_override(tmp):
+    d = os.path.join(tmp, "t22", "input")
+    rng = random.Random(71)
+    rows = []
+    for g, base in (("A", 10.0), ("B", 12.0), ("C", 14.0)):
+        for _ in range(20):
+            rows.append([f"{base + rng.gauss(0, 1.2):.2f}", g])
+    _write_csv(os.path.join(d, "exp.csv"), ["value", "group"], rows)
+    _dict(d, {"value": {"unit": "cm", "label_en": "Value"},
+              "group": {"type": "categorical", "label_en": "Group", "categories": ["A", "B", "C"]}})
+    _w(os.path.join(d, "task.md"), "请用柱状图比较三组 group 的 value 均值差异，并带误差线。")
+    _case(d)
+    r = _run(tmp, "t22")
+    assert r["status"] == "success", r["status"]
+    assert r["plan"]["chart_type"] == "bar_error", r["plan"]["chart_type"]
+    assert r["plan"]["variables"]["y"] == ["value"]
+    svg = _svg_text(os.path.join(tmp, "t22", "output"))
+    assert "±1 SD" in svg or "error bar" in svg
+    assert "任务明确要求图型" in " ".join(r["plan"].get("notes") or [])
+    assert r["verification"]["all_pass"] is True, r["verification"]["checks"]
+    return "任务显式点名图型（柱状图）→ 覆盖自动推断为 bar_error，并注明覆盖理由"
+
+
+def test23_significance_brackets(tmp):
+    d = os.path.join(tmp, "t23", "input")
+    rng = random.Random(73)
+    rows = []
+    for g, base in (("Ctrl", 5.0), ("Low", 6.2), ("High", 9.5)):
+        for _ in range(18):
+            rows.append([f"{base + rng.gauss(0, 0.8):.2f}", g])
+    _write_csv(os.path.join(d, "sig.csv"), ["resp", "grp"], rows)
+    _dict(d, {"resp": {"unit": "mV", "label_en": "Response"},
+              "grp": {"type": "categorical", "label_en": "Group", "categories": ["Ctrl", "Low", "High"]}})
+    _w(os.path.join(d, "task.md"), "比较三组 grp 的 resp 分布差异，在图上标注显著性。")
+    _case(d)
+    r = _run(tmp, "t23")
+    assert r["status"] == "success", r["status"]
+    assert r["plan"]["chart_type"] == "box_strip"
+    svg = _svg_text(os.path.join(tmp, "t23", "output"))
+    import re as _re
+    stars = _re.findall(r">(\*\*\*|\*\*|\*|ns)<", svg)
+    assert stars, "significance stars missing in SVG"
+    cap = r["result"]["caption_text"]
+    assert "显著性星号" in cap and "p_adj" in cap
+    assert r["verification"]["all_pass"] is True, r["verification"]["checks"]
+    return "箱线图显著性括号/星号（Holm 校正）：SVG 实际绘制 + 图注定义星号阈值与精确 p 表位置"
+
+
+def test24_contract_by_description(tmp):
+    d = os.path.join(tmp, "t24", "input")
+    rng = random.Random(79)
+    rows = []
+    for g, base in (("A", 20.0), ("B", 23.0)):
+        for _ in range(16):
+            rows.append([f"{base + rng.gauss(0, 1.0):.2f}", g])
+    _write_csv(os.path.join(d, "clean.csv"), ["score", "arm"], rows)
+    _dict(d, {"score": {"unit": "pt", "label_en": "Score"},
+              "arm": {"type": "categorical", "label_en": "Arm", "categories": ["A", "B"]}})
+    _w(os.path.join(d, "task.md"), "比较两组 arm 的 score 分布。")
+    _case(d, contract={
+        "deliverable_plots": {"type": "array", "description": "图件路径列表（SVG/PNG/PDF）"},
+        "script_bundle": {"type": "string", "description": "绘图代码路径"},
+        "caption_v2": {"type": "string", "description": "独立可读的图注"},
+        "aesthetic_map": {"type": "object", "description": "视觉编码映射：位置/颜色/形状/分面/误差线"},
+        "qc_log": {"type": "object", "description": "数据清洗与预处理质量报告"},
+    })
+    r = _run(tmp, "t24")
+    assert r["status"] == "success", (r["status"], r.get("contract_report"))
+    res = r["result"]
+    assert isinstance(res.get("deliverable_plots"), list) and res["deliverable_plots"], res.keys()
+    assert str(res.get("script_bundle", "")).startswith("code/"), res.get("script_bundle")
+    assert res.get("caption_v2") == "caption.md"
+    assert isinstance(res.get("aesthetic_map"), dict) and res["aesthetic_map"].get("position")
+    assert isinstance(res.get("qc_log"), dict) and res["qc_log"]
+    rep = r["contract_report"]
+    assert not rep.get("defaulted_by_type") and not rep.get("unresolved"), rep
+    return "陌生契约字段名：按描述语义落位（图件/绘图代码/图注/编码/清洗），无按类型补默认值"
+
+
 TESTS = [
     ("t1 grouped wide box_strip", test1_grouped_wide_clean),
     ("t2 low-card numeric group + unknown unit", test2_lowcard_numeric_group_unknown_unit),
@@ -571,6 +650,9 @@ TESTS = [
     ("t19 grouped scatter trend", test19_grouped_scatter_trend),
     ("t20 13 metrics full coverage", test20_many_metrics_full_coverage),
     ("t21 target-aware relationship", test21_target_aware_relationship),
+    ("t22 explicit chart request", test22_explicit_chart_request_override),
+    ("t23 significance brackets", test23_significance_brackets),
+    ("t24 contract by description", test24_contract_by_description),
 ]
 
 

@@ -40,7 +40,12 @@ description: 科研数据可视化技能（从原始数据表到可投稿图件�
   分类写法空白/大小写不一致按字典标准类别归一，逐格写 `change_log`；完全重复整行按材料声明口径处理
   （材料要求去重则保留首次并逐行登记 locator；未声明时宽表默认去重、窄表默认仅标记，均在报告与 `uncertainty` 写明）。
 - **H4 图型由"数据结构 × 分析目的"决定**：并记录**推荐理由**与**被拒图型及原因**（如饼图不用于无序分类比较、
-  时间序列不画并列柱、柱形图从 0 基线、多指标用分面不用双轴）。规则见 `references/chart-selection.md`。
+  时间序列不画并列柱、柱形图从 0 基线、多指标用分面不用双轴）。**若任务文本显式点名图型（箱线图/柱状图/散点图/
+  热图/折线图/直方图/堆叠图），在数据结构允许时优先满足显式要求**并记录覆盖理由；不允许时保留自动图型并写明冲突。
+  规则见 `references/chart-selection.md`。
+- **H5b 显著性标注可读**：箱线图（面板 ≤6、2–5 组）在组上方画两两比较括号与星号（*** p_adj<0.001 / ** <0.01 /
+  * <0.05 / ns；三组及以上基于 Mann-Whitney U + Holm 校正，两组为主检验 p），图注写明星号阈值与精确 p 表位置；
+  多指标小多图（>6 面板）为防遮挡不画括号，精确值仍在统计表。
 - **H5 视觉编码一一对应**：位置/长度/颜色/形状/面积/分面/误差线/图例/色标都必须映射到明确源字段或统计量；
   图上的 n、p 值、r、中位数/IQR、矩阵系数与 `stats/summary_stats.csv` 同源，验证脚本独立重算一致。
 - **H6 误差线定义写清楚**：箱线图=中位线/IQR 箱体/1.5×IQR 须线/全观测散点；条形图=均值±1 SD；
@@ -93,7 +98,7 @@ python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 
 ### Step 5 自测（交付前）
 ```bash
-python "$SKILL_DIR/scripts/selftest.py"     # 21 项端到端夹具（各图型/输入形态/异常分支）
+python "$SKILL_DIR/scripts/selftest.py"     # 24 项端到端夹具（各图型/输入形态/异常分支）
 ```
 
 ## 4. 脚本
@@ -110,7 +115,7 @@ python "$SKILL_DIR/scripts/selftest.py"     # 21 项端到端夹具（各图型/
 | `align_contract.py` | 按契约语义槽落位 result.json（`contract_adapter` 发现契约） | 补默认值字段如实记 `defaulted_by_type` 并 `partial` |
 | `run_case.py` | 端到端编排（推荐入口） | 任一步失败写诚实 `failed` result.json |
 | `theme.py` | 配色/字体/字号/线宽/可及性实测（可被其他脚本复用） | 无可用字体 → 回退 DejaVu Sans 并告警 |
-| `selftest.py` | 21 项端到端自测 | 任一失败退出码 1 |
+| `selftest.py` | 24 项端到端自测 | 任一失败退出码 1 |
 | `contract_adapter.py` | 契约发现/归一化（被 `align_contract` 复用） | 找不到契约 → 只写通用字段并注明 |
 
 ## 5. 异常处理（逐条给处置，不许沉默）
@@ -128,6 +133,8 @@ python "$SKILL_DIR/scripts/selftest.py"     # 21 项端到端夹具（各图型/
 | 宽表 / 长表 / 中文列名 / 编码 / 缺失列 | 宽表多指标自动分面；长表（1 数值 + 分组列 + 指标列）自动按指标分面；中文列名保留并选 CJK 字体；编码自动尝试 utf-8-sig/utf-8/gb18030/latin-1 |
 | 指标很多（7–16 个连续指标做分组比较） | 紧凑小多图网格（3/4 列）**全部绘制不截断**，字号保持 ≥7 pt、长轴标目折两行、面板标题分行给 n 与检验；另输出 `stats/effect_size_ranking.csv` 并在图注给出效应量前 3 关键指标；>16 个时前 16 入图、其余全量保留在统计表并在 `notes` 列明 |
 | 多预测变量 vs 单一目标变量（如各成分与强度关系） | 先识别目标变量（列名线索 strength/target/response/… 或语境“预测/对…的影响”）；≥3 个预测变量 → 全数值相关矩阵热图 + `stats/correlation_with_target.csv` + 图注按 \|r\| 排序（绝不任意挑两列）；仅 1–2 个预测变量 → 散点+OLS 拟合与 95% 置信带 |
+| 任务显式要求图型 | 关键词表（箱线图/柱状图/散点图/热图/折线图/直方图/堆叠图及英文同义词）命中且数据结构允许 → 覆盖自动推断并写 `notes` 理由；数据结构不允许时保留自动图型并在 `uncertainty` 说明冲突 |
+| 契约字段名陌生 | `align_contract.py` 先按字段名精确/别名/词元匹配，再按 `description` 文本语义兜底（图件/绘图代码/图注/视觉编码/清洗等），不把未知字段直接填默认值 |
 | 重复行 | 按数据字典/材料 QC 规则；未声明时宽表（≥4 列）默认保留首次去重、窄表（≤3 列）默认仅标记（防误删真实重复观测），均在 `uncertainty` 写明并可用 `--keep-duplicates` 切换 |
 | 类型混杂 / 全常量列 | 非数值混入按缺失登记；常量列不参与比较图并在 notes 说明 |
 | SQLite 输入 | 只读连接，按任务点名表或最大有效表选表；NULL 记 blank 缺失；行定位为 `table::rowN` |
@@ -144,7 +151,7 @@ python "$SKILL_DIR/scripts/selftest.py"     # 21 项端到端夹具（各图型/
 - [ ] `chart_selection.json` 有推荐理由与被拒图型原因（为什么不推荐饼图/双轴/截断柱…）
 - [ ] 缺失未插补、无哨兵残留；改动逐格在 `data/change_log.csv`；重复/删除行有 locator
 - [ ] 图上数字与 `stats/summary_stats.csv` 一致（`verify_figure.py` 独立重算通过）
-- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 21/21；提交包里没有任何二进制文件（png/pdf/zip 等）
+- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 24/24；提交包里没有任何二进制文件（png/pdf/zip 等）
 
 ## 7. 最小调用示例（示意，非正式案例结果）
 

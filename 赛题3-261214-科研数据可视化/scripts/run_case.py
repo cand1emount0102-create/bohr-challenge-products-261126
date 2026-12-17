@@ -67,7 +67,9 @@ def _digest_stats(stats: dict) -> dict:
         elif "matrix" in blk:
             out["panels"][pid] = {"variables": blk["variables"], "method": blk.get("method"),
                                   "color_range": blk.get("color_range"),
-                                  "matrix": blk.get("matrix"), "n_pairs": blk.get("n_pairs")}
+                                  "matrix": blk.get("matrix"), "n_pairs": blk.get("n_pairs"),
+                                  "target": blk.get("target"),
+                                  "target_correlations": blk.get("target_correlations")}
         elif "series" in blk:
             out["panels"][pid] = {"x": blk.get("x"), "y": blk.get("y"),
                                   "series": [{"series": s.get("series"), "n_valid": s.get("n_valid"),
@@ -103,13 +105,43 @@ def _summary_text(plan: dict, stats: dict, prep: dict, verify_rep: dict) -> str:
             parts.append(f"面板({pid}) {blk.get('y')} vs {blk.get('x')}: n={blk.get('n')}，Pearson r={blk['pearson_r']:.3f}"
                          f"（{V.fmt_p(blk.get('pearson_p'))}），Spearman ρ={blk.get('spearman_rho'):.3f}，R²={blk.get('r_squared'):.3f}。")
         elif "matrix" in blk:
-            parts.append(f"相关矩阵 {len(blk['variables'])} 个变量，Pearson r 色标固定 [-1,1]，格内标注系数。")
+            _x = f"相关矩阵 {len(blk['variables'])} 个变量，Pearson r 色标固定 [-1,1]，格内标注系数。"
+            if blk.get("target_correlations"):
+                _top = "、".join(f"{d['variable']}(r={d['r']:.2f})" for d in blk["target_correlations"][:3])
+                _x += f" 与目标变量 {blk.get('target')} 的 |r| 前三：{_top}。"
+            elif blk.get("matrix"):
+                _vs = blk["variables"]; _mat = blk["matrix"]; _best = (0.0, None)
+                for _i in range(len(_vs)):
+                    for _j in range(_i + 1, len(_vs)):
+                        _r = float(_mat[_i][_j])
+                        if abs(_r) > _best[0]:
+                            _best = (abs(_r), f"{_vs[_i]} vs {_vs[_j]} r={_r:.2f}")
+                if _best[1]:
+                    _x += f" 绝对相关最强的一对：{_best[1]}。"
+            parts.append(_x)
         elif "series" in blk:
             parts.append(f"折线面板({pid})：{len(blk['series'])} 个系列，均值±SD。")
         elif "counts" in blk:
             parts.append(f"直方图面板({pid}) n={blk.get('n_valid')}，{blk.get('n_bins')} 箱（{blk.get('bins_rule')}）+ KDE。")
         elif "groups" in blk and "counts" in blk:
             parts.append(f"堆叠构成 n={blk.get('n_total')}。")
+    # 主要发现（数据驱动、只陈述图上可核对的事实，不作因果推断）
+    _find = []
+    for pid, blk in (stats.get("panels") or {}).items():
+        if "groups" in blk and "test" in blk and blk.get("groups"):
+            _gs = [g for g in blk["groups"] if g.get("median") is not None]
+            if len(_gs) >= 2:
+                _hi = max(_gs, key=lambda g: g["median"]); _lo = min(_gs, key=lambda g: g["median"])
+                if _hi["group"] != _lo["group"]:
+                    _find.append(f"({pid}) {blk.get('variable')} 中位数最高组 {_hi['group']}（{_hi['median']:.3g}）"
+                                 f"、最低组 {_lo['group']}（{_lo['median']:.3g}）")
+        elif blk.get("pearson_r") is not None:
+            _d = "正" if blk["pearson_r"] >= 0 else "负"
+            _find.append(f"({pid}) {blk.get('y')} 与 {blk.get('x')} 呈{_d}相关 r={blk['pearson_r']:.3f}（R²={blk.get('r_squared', float('nan')):.3f}）")
+    if _find:
+        _prefix = (f"主要发现（前 {min(6, len(_find))} 项，共 {len(_find)} 个面板；仅为描述性事实、不代表因果）："
+                   if len(_find) > 6 else "主要发现（描述性事实、不代表因果）：")
+        parts.append(_prefix + "；".join(_find[:6]) + "。")
     parts.append(f"数据口径：原始 {acct.get('raw_rows')} 行，去重 {acct.get('dropped_duplicates', 0)} 行后分析 {acct.get('kept_analysis_rows')} 行；"
                  f"缺失 blank={prep.get('missing_total', {}).get('blank', 0)} / sentinel={prep.get('missing_total', {}).get('sentinel', 0)} 格，"
                  "不插补、按变量成对排除；异常值只标记不删除。")
