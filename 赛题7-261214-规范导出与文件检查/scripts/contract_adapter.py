@@ -23,7 +23,7 @@
         --artifacts /app/output/fig1.svg /app/output/fig1.png
 
     # values.json 就是你自己算出来的东西，键名尽量贴近契约字段名：
-    # {"summary": "均值 5.1cm", "metrics": {"n": 150}, "cleaned_table": "outputs/clean.csv", ...}
+    # {"summary": "...", "metrics": {...}, "cleaned_table": "outputs/clean.csv", ...}
 
     python contract_adapter.py --demo        # 自测：伪造三种契约形态，检查都能对齐
 
@@ -240,16 +240,17 @@ def demo():
             {"name": "all_pass", "type": "boolean", "required": True}]}}},
          {"preflight": {"dpi": {"required": 300, "measured": 300, "pass": True}}, "all_pass": True}),
         ({}, {"output_contract": ["cleaned_table", "rules", "report"]},
-         {"cleaned_table": "out/clean.csv", "rules": "r1", "report": "x"}),
+         {"cleaned_table": "out/clean.csv", "rules": [{"field": "x", "action": "drop"}]}),
     ]
     ok = True
-    for case, caseobj, values in cases:
+    for i, (case, caseobj, values) in enumerate(cases, 1):
         c = dict(case, **caseobj)
         contract, src = find_contract(c)
         result, report = build_result(c, values, [], contract or {})
         good = bool(contract) and "case_id" in result and not report["missing"]
         ok &= good
-        print(f"[demo] {'PASS' if good else 'FAIL'} 来源={src} 字段={list((contract or {}).keys())}")
+        print(f"[demo {i}] {'PASS' if good else 'FAIL'} 来源={src} 字段={list((contract or {}).keys())}")
+        print("          result:", json.dumps({k: result[k] for k in list(result)[:6]}, ensure_ascii=False)[:180])
     print("自测结果:", "全部通过" if ok else "存在失败")
     return 0 if ok else 1
 
