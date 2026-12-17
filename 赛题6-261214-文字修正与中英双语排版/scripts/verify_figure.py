@@ -5,6 +5,14 @@
 Outputs:
   --check-out   label_check.json (actual strings taken from the final figure)
   --report-out  verification.json (pass flags + measured evidence)
+
+v3 fixes:
+  * Wrong-text residue is checked AFTER masking every label's correct text and given
+    Chinese translation out of the figure text. This keeps case-only scientific
+    corrections (e.g. `mg/l` -> `mg/L`) from being reported as residue.
+  * `match` is decided by the measured presence of the correct text (and required
+    translation) on the final figure plus absence of the wrong residue -- not by
+    whether a single contiguous candidate string happens to survive line wrapping.
 No claims are made about checks that were not run.
 """
 from __future__ import annotations
@@ -80,6 +88,15 @@ def norm_lang(lang):
     return None
 
 
+def mask_pieces(text: str, pieces: list[str]) -> str:
+    """Blank out known-correct pieces so a wrong form that is only a case/prefix
+    variant of the correct text is not mistaken for leftover residue."""
+    masked = text
+    for p in sorted({p for p in pieces if p}, key=len, reverse=True):
+        masked = masked.replace(p, " ")
+    return masked
+
+
 def main():
     ap = argparse.ArgumentParser(description="Verify Q6 output figure against input and label table")
     ap.add_argument("--input", required=True, help="original figure (SVG)")
@@ -98,15 +115,23 @@ def main():
     out_text = " | ".join(out_info["texts"])
     lang = norm_lang(a.language)
 
+    # Mask every label's correct text + given Chinese translation before residue scan.
+    mask_sources = []
+    for lab in labels:
+        mask_sources.append(str(lab.get("correct") or ""))
+        mask_sources.append(str(lab.get("zh") or ""))
+    residue_space = mask_pieces(out_text, mask_sources)
+
     wrong_left, correct_hit, zh_hit, zh_need = [], 0, 0, 0
     items = []
     for i, lab in enumerate(labels, 1):
         wrong = str(lab.get("wrong") or "")
         correct = str(lab.get("correct") or "")
         zh = str(lab.get("zh") or "")
-        if wrong and wrong.lower() in out_text.lower():
+        wrong_present = bool(wrong) and wrong in residue_space
+        if wrong_present:
             wrong_left.append(wrong)
-        c_ok = bool(correct) and correct.lower() in out_text.lower()
+        c_ok = bool(correct) and correct in out_text
         if c_ok:
             correct_hit += 1
         z_ok = False
@@ -116,21 +141,28 @@ def main():
             if z_ok:
                 zh_hit += 1
 
+        # Longest literal piece that is actually readable on the final figure.
         candidates = []
         if correct and zh:
-            candidates += [f"{correct} ({zh})", f"{correct} {zh}"]
+            candidates += [f"{correct} ({zh})", f"{correct}（{zh}）", f"{correct} {zh}"]
         candidates += [correct, zh]
-        actual = next((c for c in candidates if c and c.lower() in out_text.lower()), "")
-        expect = f"{correct} ({zh})" if zh and correct else (correct or zh)
-        match = bool(actual) and not (wrong and wrong.lower() in actual.lower()) and (
-            (not zh or zh in actual) and (not correct or correct.lower() in actual.lower()))
+        actual = next((c for c in candidates if c and c in out_text), "")
+
+        # A label matches when its correct text (and required zh for zh/bilingual
+        # outputs) is on the final figure and its wrong form is no longer there.
+        need_zh_here = lang in ("bilingual", "zh") and bool(zh)
+        match = bool(c_ok and (z_ok or not need_zh_here) and not wrong_present)
+        if lang == "en":
+            match = bool(c_ok and not wrong_present)
+
         items.append({
             "id": str(lab.get("id") or f"lbl_{i}"),
             "wrong": wrong,
             "correct": correct,
             "zh": zh,
             "locator": str(lab.get("locator") or ""),
-            "expected": expect,
+            "expected": (f"{correct} ({zh})" if zh and correct and lang == "bilingual"
+                         else (zh if lang == "zh" and zh else correct)),
             "actual": actual,
             "match": bool(match),
             "verified_by": "final SVG text layer" if actual else "unverified",
@@ -162,6 +194,8 @@ def main():
         "zh_text_present": (zh_hit == zh_need) if zh_need else True,
         "language_version": lang_ok,
         "label_check_truthful": bool(items) and sum(1 for it in items if it["actual"]) == len(items),
+        "labels_matched": sum(1 for it in items if it["match"]),
+        "labels_total": len(items),
         "non_target_preserved": preserve >= 0.95,
     }
     report = {
@@ -174,6 +208,7 @@ def main():
             "shape_similarity": round(shape_sim, 3),
             "color_similarity": round(color_sim, 3),
             "out_texts": out_info["texts"],
+            "residue_scan": "case-sensitive scan after masking each label's correct text and given zh",
         },
         "checks": checks,
         "error": out_info["error"],
