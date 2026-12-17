@@ -174,7 +174,7 @@ def normalize_requirements(raw: dict) -> dict:
         "dpi": dpi,
         "size": size,
         "mode": norm_mode(req_get(raw, "color_mode")) if req_get(raw, "color_mode") else None,
-        "mode_label": str(req_get(raw, "color_mode") or "") or None,
+        "mode_label": str(req_get(raw, "color_mode") or ""),
         "compression_raw": str(req_get(raw, "compression") or "") or None,
         "compression_pil": norm_compression(req_get(raw, "compression")),
         "font_family": str(req_get(raw, "font_family") or "") or None,
@@ -450,12 +450,13 @@ def pdf_has_text_ops(raw: bytes) -> bool:
     if re.search(rb"\bTj\b|\bTJ\b", raw):
         return True
     for stream in re.findall(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S):
-        try:
-            data = zlib.decompress(stream)
-        except zlib.error:
-            data = stream
-        if re.search(rb"\bTj\b|\bTJ\b", data):
-            return True
+        for candidate in (stream, stream.strip(b"\r\n")):
+            try:
+                data = zlib.decompress(candidate)
+            except zlib.error:
+                continue
+            if re.search(rb"\bTj\b|\bTJ\b", data):
+                return True
     return False
 
 
@@ -507,8 +508,10 @@ def measure_file(path: Path, fmt: str):
         result.update({
             "valid_header": head.lstrip().startswith("%!PS-Adobe"),
             "physical_inch": box,
-            "has_prologue": "%%EndProlog" in head or "%%Page" in head,
-            "fonts_embedded": bool(re.search(r"%%!PS-TrueTypeFont|/FontType\s+42", head)),
+            "has_prologue": ("%%BeginProlog" in raw.decode("latin-1", "ignore")
+                             or "%%Page" in raw.decode("latin-1", "ignore")),
+            # Matplotlib EPS 把 TrueType 字形以 %%!PS-TrueTypeFont + /FontType 42 段内嵌
+            "fonts_embedded": bool(re.search(r"%%!PS-TrueTypeFont|/FontType\s+42", raw.decode("latin-1", "ignore"))),
         })
         return result
     return result
@@ -748,7 +751,7 @@ def main():
     req_path = Path(args.requirements).resolve()
     req_raw = json.loads(req_path.read_text(encoding="utf-8"))
     req = normalize_requirements(req_raw)
-    log(f"要求: file_name={req['file_name']} format={req['format'] if False else req['format']} dpi={req['dpi']} "
+    log(f"要求: file_name={req['file_name']} format={req['format']} dpi={req['dpi']} "
         f"size={req['size']} mode={req['mode']} compression={req['compression_raw']}")
 
     case_path = locate_case(args.case)
@@ -776,7 +779,7 @@ def main():
         stroke = enforce_strokes(fig, req["min_stroke"])
         layout = ensure_layout(fig)
         if layout["clipped"]:
-            uncertainty.append("部分文字仍超出画布边界，未通过插值或删字掩盖；见 text_completeness")
+            uncertainty.append("部分文字仍超出画布边界，未通过插值或删除文字掩盖；见 text_completeness")
         if req["size"]:
             fig.set_size_inches(req["size"][0], req["size"][1], forward=True)
         if req["format"] == "TIFF":
