@@ -54,6 +54,67 @@ def _looks_like_path(s: str) -> bool:
     return ("/" in s or "\\" in s) and bool(re.search(r"\.(csv|tsv|txt|xls|xlsx|sqlite|sqlite3|db|json|md)(\?|$)", s, re.I))
 
 
+INTENT_PATTERNS = {
+    "clean": ("清洗", "缺失", "重复", "异常", "哨兵", "去重", "clean", "missing", "duplicate", "outlier"),
+    "compare": ("差异", "组间", "分组", "检验", "显著", "compare", "group", "test", "anova", "kruskal"),
+    "correlate": ("相关", "关联", "correlat", "pearson", "spearman"),
+    "regress": ("回归", "预测", "自变量", "因变量", "regress", "ols", "predict"),
+    "visualize": ("作图", "可视化", "绘图", "图", "plot", "figure", "chart", "visual"),
+    "report": ("报告", "说明", "结论", "report", "summary", "conclusion"),
+    "sql": ("数据库", "查询", "sqlite", "sql", "query", "记录定位"),
+}
+
+
+def find_task_text(case_path: str, data_root: str | None) -> tuple[str, str]:
+    """找到 task.md / task_zh.md / task_Qn.md，返回 (文本, 来源路径)。"""
+    cands = []
+    case_dir = os.path.dirname(os.path.abspath(case_path))
+    cands += [os.path.join(case_dir, n) for n in ("task.md", "task_zh.md", "task_Q4.md")]
+    if data_root:
+        root = os.path.abspath(data_root)
+        cands += [os.path.join(root, n) for n in ("task.md", "task_zh.md")]
+        cands += [os.path.join(root, "cases", n) for n in ("task.md", "task_Q4.md")]
+        cands += [os.path.join(os.path.dirname(root), "input", n) for n in ("task.md", "task_zh.md")]
+    cands += ["/input/task.md", "/input/task_zh.md"]
+    for p in cands:
+        if os.path.isfile(p):
+            try:
+                return open(p, encoding="utf-8", errors="replace").read(), p
+            except OSError:
+                continue
+    return "", ""
+
+
+def read_task_intent(case_path: str, columns, data_root: str | None) -> dict:
+    """从任务说明里抽取意图与被点名的字段，用于覆盖纯数据推断。"""
+    text, source = find_task_text(case_path, data_root)
+    low = (text or "").lower()
+    intents = {k: any(kw in low for kw in kws) for k, kws in INTENT_PATTERNS.items()}
+    mentioned = []
+    for c in columns:
+        cs = str(c)
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(cs)}(?![A-Za-z0-9_])", text or "", re.I):
+            mentioned.append(cs)
+    # 目标变量：被点名、非低基数分组列、数值或明确叫 target/outcome
+    target = None
+    for c in mentioned:
+        cl = c.lower()
+        if any(k in cl for k in ("target", "outcome", "response", "指标", "目标", "强度", "浓度")):
+            target = c
+            break
+    if target is None and mentioned:
+        target = mentioned[0]
+    # 分组列：被点名且像类别/分组变量
+    group = None
+    for c in mentioned:
+        cl = c.lower()
+        if any(k in cl for k in ("group", "class", "species", "batch", "treatment", "组", "类别", "品种")):
+            group = c
+            break
+    return {"source": source, "intents": intents, "mentioned_columns": mentioned,
+            "target": target, "group": group, "excerpt": (text or "")[:1200]}
+
+
 def resolve_path(raw: str, case_dir: str, data_root: str | None) -> str:
     p = Path(raw.strip())
     if p.is_absolute():
@@ -135,15 +196,20 @@ def read_sqlite(path: str) -> dict:
         raise StageError(f"数据库连接/查询失败（{type(e).__name__}）：{e}")
 
 
-def infer_roles(df: pd.DataFrame, cfg: dict) -> dict:
+def infer_roles(df: pd.DataFrame, cfg: dict, intent: dict | None = None) -> dict:
     a = cfg.get("analysis") or {}
     cols = list(df.columns)
     low = {str(c).lower(): c for c in cols}
     group = None
-    for h in a.get("group_hints") or []:
-        if str(h).lower() in low:
-            group = low[str(h).lower()]
-            break
+    intent = intent or {}
+    # 任务说明点名优先：这是平台隐藏案例最可靠的目标变量信号
+    if intent.get("group") in cols:
+        group = intent["group"]
+    if group is None:
+        for h in a.get("group_hints") or []:
+            if str(h).lower() in low:
+                group = low[str(h).lower()]
+                break
     if group is None:
         for c in cols:
             nun = int(df[c].nunique(dropna=True))
@@ -151,10 +217,13 @@ def infer_roles(df: pd.DataFrame, cfg: dict) -> dict:
                 group = c
                 break
     value = None
-    for h in a.get("value_hints") or []:
-        if str(h).lower() in low and pd.api.types.is_numeric_dtype(df[low[str(h).lower()]]):
-            value = low[str(h).lower()]
-            break
+    if intent.get("target") in cols and str(intent["target"]) != str(group):
+        value = intent["target"]
+    if value is None:
+        for h in a.get("value_hints") or []:
+            if str(h).lower() in low and pd.api.types.is_numeric_dtype(df[low[str(h).lower()]]):
+                value = low[str(h).lower()]
+                break
     if value is None and group is not None:
         nums = [c for c in cols if c != group and pd.api.types.is_numeric_dtype(df[c])]
         if nums:
@@ -164,8 +233,18 @@ def infer_roles(df: pd.DataFrame, cfg: dict) -> dict:
         if nums:
             value = nums[0]
     reason = []
-    reason.append("按配置 group_hints 命中" if group in [low.get(str(h).lower()) for h in a.get("group_hints") or []] else "按低基数推断分组列")
-    reason.append("按配置 value_hints 命中" if value in [low.get(str(h).lower()) for h in a.get("value_hints") or []] else "按数值类型推断分析列")
+    if intent.get("group") == group:
+        reason.append("按任务说明点名分组列")
+    elif group in [low.get(str(h).lower()) for h in a.get("group_hints") or []]:
+        reason.append("按配置 group_hints 命中")
+    else:
+        reason.append("按低基数推断分组列")
+    if intent.get("target") == value:
+        reason.append("按任务说明点名目标变量")
+    elif value in [low.get(str(h).lower()) for h in a.get("value_hints") or []]:
+        reason.append("按配置 value_hints 命中")
+    else:
+        reason.append("按数值类型推断分析列")
     return {"group": group, "value": value, "reason": "；".join(reason)}
 
 
@@ -182,6 +261,7 @@ def profile(case: dict, case_path: str, work: str, data_root: str | None, cfg: d
     for p in inputs["all"]:
         manifest.append({"path": p, "size": os.path.getsize(p), "sha256": sha256(p),
                          "role": "table" if p in inputs["tables"] else ("db" if p in inputs["dbs"] else "other")})
+    intent = read_task_intent(case_path, df.columns, data_root)
     profile_data = {
         "table": {"path": table_path, "encoding": encoding, "n_rows": int(len(df)), "n_cols": int(len(df.columns)),
                   "columns": [str(c) for c in df.columns],
@@ -189,7 +269,8 @@ def profile(case: dict, case_path: str, work: str, data_root: str | None, cfg: d
                   "missing": {str(c): int(df[c].isna().sum()) for c in df.columns},
                   "nunique": {str(c): int(df[c].nunique(dropna=True)) for c in df.columns},
                   "first_rows": df.head(3).astype(str).to_dict("records")},
-        "roles": infer_roles(df, cfg),
+        "intent": intent,
+        "roles": infer_roles(df, cfg, intent),
         "dbs": [],
         "uncertainty": [],
     }

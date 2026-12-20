@@ -66,3 +66,11 @@ python scripts/feedback.py --feedback /app/work/feedback.md --out /app/work/feed
 - 不推断缺失值、不补造科学数据、不宣称未实际运行的检查。
 - 规则阈值（哨兵、去重最小列宽、alpha、字体、预算）集中在 `configs/defaults.yaml`；修改配置后重跑即可，不必改脚本。
 - 平台评语回来后按 `feedback_playbook.md` 处理：复制新版本 → 定点修改 → 本地复刻复跑 → 更新 SUBMISSION.md 的"好效果"，分数和评语原文不进入提交包。
+
+## v4 增强（2026-12-20，按平台评语方向）
+- **任务意图门控**：`profile_inputs.py` 会查找 task.md/task_zh.md/task_Qn.md，抽取意图（清洗/比较/相关/回归/作图/报告/数据库）与被点名的目标变量、分组列；点名字段优先于 hints 与 dtype 推断。
+- **配置自定位**：从 `/app/work` 等任意目录启动时，找不到 `--config` 会自动回退到 Skill 自带 `configs/defaults.yaml`。
+- **覆盖度提升**：`stats.json` 新增 `descriptive_all`（所有数值列）、`correlation_pairs`（按 |r| 排序）、按需 `regression`（OLS / numpy 最小二乘）、`data_driven_summary`。
+- **图组**：除 SVG 主图外生成 PNG 预览与 `figure_manifest.json`；二进制只在 `/app/output`。
+- **语义契约填充**：`contract_adapter.py` 按字段名与 description 关键词把真实产物填进契约槽位（steps/report/figures/traceability/stats/descriptive/correlation/regression/quality_checks 等），`_contract_report.json` 会列出 `semantic_filled`。
+

@@ -53,7 +53,7 @@ class Ledger:
 
     def sweep(self, text: str, fallback_step: str, fallback_locator: str):
         """把报告中遗漏的整数序号补成行定位；其他未登记数字不偷偷放行。"""
-        for tok in set(re.findall(r"\b\d+\.?\d*(?:[eE][-+]?\d+)?\b", text)):
+        for tok in set(re.findall(r"(?<![\w.])[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?\b", text)):
             if len(tok) < 2 or tok in self.entries:
                 continue
             if "." not in tok and tok.isdigit():
@@ -109,10 +109,21 @@ def build(stats: dict, steps: list[dict], clean_summary: dict, figure_info: dict
     for i, v in enumerate(ci):
         ledger.add(v, "04_stats", f"overall.mean_ci95[{i}]", locator_all)
     ledger.add(95, "04_stats", "mean_ci95.level_percent", locator_all)
+    # 数据驱动发现与相关矩阵：报告中出现的每个数字都要有出处
+    summary_text = stats.get("data_driven_summary", "")
+    for tok in re.findall(r"(?<![\w.])[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?\b", summary_text):
+        if len(tok) >= 2 and tok not in ledger.entries:
+            ledger.entries[tok] = {"step_id": "04_stats", "field": "data_driven_summary",
+                                   "source_file": "stats.json", "locator": "stats.json#data_driven_summary",
+                                   "row_ids": overall.get("rows", [])}
+    for pair in stats.get("correlation_pairs") or []:
+        for key in ("n", "r", "p", "spearman_rho"):
+            ledger.add(pair.get(key), "04_stats", f"correlation.{pair.get('a')}.{pair.get('b')}.{key}",
+                       locator_all, pair.get("rows", []))
     # 步骤记录里出现的运行元数据（seed、Python 版本、文件数等）同样进入账本，
     # 避免报告转录步骤表时出现"有数字但无出处"。
     for s in steps:
-        for tok in re.findall(r"\b\d+\.?\d*(?:[eE][-+]?\d+)?\b", json.dumps(s, ensure_ascii=False)):
+        for tok in re.findall(r"(?<![\w.])[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?\b", json.dumps(s, ensure_ascii=False)):
             if len(tok) >= 2 and tok not in ledger.entries:
                 ledger.entries[tok] = {"step_id": s.get("step_id", "unknown"),
                                        "field": "step_record_token",
@@ -131,12 +142,18 @@ def build(stats: dict, steps: list[dict], clean_summary: dict, figure_info: dict
         group_lines.append(f"| {g} | {d.get('n', '不可定义')} | {_fmt(d.get('mean'))} | {_fmt(d.get('sd'))} |")
 
     interp = comp.get("interpretation") or stats.get("reason") or "统计检验不可用，仅提供描述统计。"
+    top_corr = (stats.get("correlation_pairs") or [{}])[0]
+    desc_cols = len(stats.get("descriptive_all") or {})
+    reg = stats.get("regression") or {}
     report = f"""# 多步骤数据分析报告
 
 ## 任务与结论
 - 输入表：`{os.path.basename(table)}`；分析列：`{stats.get('value')}`；分组列：`{stats.get('group') or '无'}`。
 - 清洗后有效样本 n={_fmt(n)}；分组数 k={_fmt(k)}。总体均值 {_fmt(mean)}，标准差 {_fmt(sd)}，中位数 {_fmt(median)}。
 - 结论：{interp}
+- 数据驱动发现：{summary_text}
+- 覆盖度：对 {desc_cols} 个数值列做了描述统计；最强相关对 {top_corr.get('a','-')}—{top_corr.get('b','-')}，
+  Pearson r={_fmt(top_corr.get('r'))}，n={_fmt(top_corr.get('n'))}；回归状态 {reg.get('status','not_requested')}。
 - 运行状态：`{stats.get('status')}`。任何未解决项在"限制"节列出，不写成功。
 
 ## 步骤链（输入 → 规则 → 结果 → 状态）

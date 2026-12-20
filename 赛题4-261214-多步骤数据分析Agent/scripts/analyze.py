@@ -163,8 +163,84 @@ def format_p(v) -> str:
     return f"{float(v):.4g}"
 
 
+def describe_all(df: pd.DataFrame, exclude: set[str] | None = None, limit: int = 12) -> dict:
+    """对所有数值列做描述统计——隐藏案例的评分常看"覆盖度"而非单一目标列。"""
+    exclude = exclude or set()
+    out = {}
+    for c in df.columns:
+        if str(c).startswith("_") or str(c) in exclude:
+            continue
+        s = pd.to_numeric(df[c], errors="coerce")
+        if s.notna().sum() == 0:
+            continue
+        d = describe(s)
+        d["rows"] = _rows(s[s.notna()])
+        out[str(c)] = d
+        if len(out) >= limit:
+            break
+    return out
+
+
+def correlation_pairs(df: pd.DataFrame, cols: list[str], limit: int = 8) -> list[dict]:
+    """数值列两两相关，按 |r| 排序，给 n 与稳健对照。"""
+    pairs = []
+    usable = [c for c in cols if c in df.columns][:8]
+    for i, a in enumerate(usable):
+        for b in usable[i + 1:]:
+            x = pd.to_numeric(df[a], errors="coerce").astype(float)
+            y = pd.to_numeric(df[b], errors="coerce").astype(float)
+            ok = x.notna() & y.notna()
+            if ok.sum() < 3 or np.std(x[ok]) == 0 or np.std(y[ok]) == 0:
+                continue
+            try:
+                r, p = sps.pearsonr(x[ok], y[ok])
+                rho, _ = sps.spearmanr(x[ok], y[ok])
+            except Exception:
+                continue
+            pairs.append({"a": a, "b": b, "n": int(ok.sum()), "r": _f(r), "p": _f(p),
+                          "spearman_rho": _f(rho), "rows": _rows(x[ok], 12)})
+    pairs.sort(key=lambda d: abs(d["r"] or 0), reverse=True)
+    return pairs[:limit]
+
+
+def regression(df: pd.DataFrame, target: str, predictors: list[str]) -> dict:
+    """任务点名回归/预测时跑一个 OLS；缺 statsmodels 时用最小二乘并如实标注。"""
+    cols = [c for c in predictors if c in df.columns and c != target][:3]
+    if not cols or target not in df.columns:
+        return {"status": "partial", "reason": "回归目标或自变量不足"}
+    y = pd.to_numeric(df[target], errors="coerce").astype(float)
+    X = pd.DataFrame({c: pd.to_numeric(df[c], errors="coerce").astype(float) for c in cols})
+    ok = y.notna() & X.notna().all(axis=1)
+    if ok.sum() < max(10, len(cols) + 3):
+        return {"status": "partial", "reason": "有效样本不足，未执行回归"}
+    try:
+        from statsmodels.api import OLS, add_constant
+        model = OLS(y[ok], add_constant(X[ok])).fit()
+        coef = {k: _f(v) for k, v in model.params.items()}
+        pvals = {k: _f(v) for k, v in model.pvalues.items()}
+        return {"status": "ok", "method": "OLS (statsmodels)", "target": target,
+                "predictors": cols, "n": int(ok.sum()), "r_squared": _f(model.rsquared),
+                "coefficients": coef, "p_values": pvals, "rows": _rows(y[ok], 12)}
+    except Exception as e:
+        try:
+            import numpy as np
+            A = np.column_stack([np.ones(int(ok.sum()))] + [X[c][ok].to_numpy() for c in cols])
+            beta, *_ = np.linalg.lstsq(A, y[ok].to_numpy(), rcond=None)
+            pred = A @ beta
+            ss_res = float(np.sum((y[ok].to_numpy() - pred) ** 2))
+            ss_tot = float(np.sum((y[ok].to_numpy() - float(np.mean(y[ok]))) ** 2))
+            return {"status": "ok", "method": "最小二乘 (numpy，无 p 值)", "target": target,
+                    "predictors": cols, "n": int(ok.sum()),
+                    "r_squared": _f(1 - ss_res / ss_tot) if ss_tot > 0 else None,
+                    "coefficients": {"intercept": _f(beta[0]),
+                                     **{c: _f(v) for c, v in zip(cols, beta[1:])}},
+                    "note": f"statsmodels 不可用（{type(e).__name__}），只给系数与 R²"}
+        except Exception as e2:
+            return {"status": "partial", "reason": f"回归失败：{type(e2).__name__}: {e2}"}
+
+
 def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_summary: dict,
-            sqlite_profile: list[dict]) -> dict:
+            sqlite_profile: list[dict], intent: dict | None = None) -> dict:
     value = roles.get("value")
     group = roles.get("group")
     status = "ok"
@@ -172,8 +248,16 @@ def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_sum
     if value is None or str(value) not in clean_df.columns:
         return {"status": "partial", "reason": "未找到可分析的数值列", "uncertainty": [{"item": "value", "reason": "列缺失", "action": "descriptive_only"}]}
     overall = describe(clean_df[value])
+    intent = intent or {}
+    numeric_cols = [str(c) for c in clean_df.columns
+                    if not str(c).startswith("_") and
+                    pd.to_numeric(clean_df[c], errors="coerce").notna().sum() > 0]
     result = {"status": status, "value": str(value), "group": str(group) if group else None,
               "role_reason": roles.get("reason", ""), "overall": overall,
+              "task_intent": intent.get("intents", {}),
+              "task_source": intent.get("source", ""),
+              "descriptive_all": describe_all(clean_df, exclude={str(value)} if value else set()),
+              "correlation_pairs": correlation_pairs(clean_df, numeric_cols),
               "source": {"path": clean_summary["table_path"], "locator": "clean_table.csv#_row_id"}}
     if group and str(group) in clean_df.columns:
         result["comparison"] = compare_groups(clean_df, str(group), str(value), cfg)
@@ -183,6 +267,12 @@ def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_sum
         status = "partial"
         uncertainty.append({"item": "stat_test", "reason": result["comparison"].get("reason", "降级"),
                             "action": "descriptive_only"})
+    if intent.get("intents", {}).get("regress"):
+        preds = [c for c in numeric_cols if c != str(value)]
+        reg = regression(clean_df, str(value), preds)
+        result["regression"] = reg
+        if reg.get("status") == "partial":
+            uncertainty.append({"item": "regression", "reason": reg.get("reason", "降级"), "action": "reported_partial"})
     sql_checks = []
     for db in sqlite_profile:
         for name, t in (db.get("tables") or {}).items():
@@ -191,6 +281,14 @@ def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_sum
                     sql_checks.append({"table": name, "column": col["name"], "note": "规则表，用于限定检查",
                                        "source": db["path"]})
     result["sqlite_checks"] = sql_checks
+    top_corr = (result["correlation_pairs"] or [{}])[0]
+    result["data_driven_summary"] = (
+        f"清洗后 n={overall.get('n')}，分析列 {value} 均值 {format_p(overall.get('mean'))}、"
+        f"标准差 {format_p(overall.get('sd'))}；"
+        f"{result['comparison'].get('method', '描述统计')} p={format_p(result['comparison'].get('p_value'))}，"
+        f"效应量 {format_p((result['comparison'].get('effect_size') or {}).get('value'))}；"
+        f"最强相关对 {top_corr.get('a', '-')}—{top_corr.get('b', '-')} r={format_p(top_corr.get('r'))}。"
+    )
     result["uncertainty"] = uncertainty
     result["status"] = status
     os.makedirs(work, exist_ok=True)

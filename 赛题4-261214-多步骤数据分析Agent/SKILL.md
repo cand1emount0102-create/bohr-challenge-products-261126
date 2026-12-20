@@ -39,6 +39,7 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 ### Step 1 · 读契约与材料（必须先做）
 - 读 `case.json` → 递归定位 `output_contract`（支持 `fields/properties/items/required` 等包装）。
 - 读 `task.md`、数据字典（若存在）、资源清单，列出字段语义、单位、QC 规则、主键和未知项。
+- **任务意图门控**：从 task.md 抽取意图（清洗/组间比较/相关/回归/作图/报告/数据库查询）与被点名的目标变量、分组列；它们优先于配置 hints 和纯 dtype 推断。
 - 记录所有输入文件（含 SQLite 库）的绝对路径、大小与 SHA256 到 `work/01_manifest.json`。
 - 未知字段进 `uncertainty`，继续执行能确定的部分。
 
@@ -57,12 +58,14 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 ### Step 4 · 统计与前提校验
 - 连续变量按组比较：各组 n/均值/标准差；Shapiro-Wilk（各组，n≥3）与 Levene 方差齐性；两组通过前提用 Welch t，否则用 Mann-Whitney；三组及以上通过前提用 ANOVA，否则 Kruskal-Wallis。
 - 给效应量（eta² / epsilon² / Cohen's d / rank-biserial）与 95% CI；样本太小时只出描述统计并标 `partial`。
-- 无分组列时做描述统计 + 两个数值列的 Pearson/Spearman 对照；相关系数必须附 n 与 CI。
+- 无论有无分组列，都对**所有数值列**做描述统计，并给出按 |r| 排序的相关对（含 n 与 Spearman 稳健对照）。
+- 任务意图含回归/预测时，跑 OLS（statsmodels 可用则用，否则 numpy 最小二乘并如实标注无 p 值）。
+- 相关系数必须附 n 与 CI；样本不足时只给描述统计并标 `partial`。
 - SQLite 的材料若带 `qc_limits` 等规则表，单独执行查询并把越界记录及行定位写入 `work/07_sqlite_checks.json`。
 - 输出 `work/06_stats.json`，`sources` 指向清洗表与具体行。
 
 ### Step 5 · 作图（可复核）
-- 调用 `scripts/plot_figure.py` 由统计结果生成 SVG；分组数据画箱线图 + 均值点，无分组画直方图；轴标目含字段名与单位（未知写 `unit unknown`）。
+- 调用 `scripts/plot_figure.py` 由统计结果生成 SVG 主图与 PNG 预览（PNG 只在运行时产物里，不进提交包）；分组数据画箱线图 + 均值点，无分组画直方图；轴标目含字段名与单位（未知写 `unit unknown`）。
 - 图注写清 n、分组、误差定义、检验方法与 p 值，全部取自 `work/06_stats.json`。
 - 同时把本次实际执行的绘图代码写到 `output/figure_code.py`，并把 `pipeline.py` 快照写到 `output/pipeline_snapshot.py`，保证他人可重跑。
 - 字体缺失、后端不可用等异常记 `tool_missing` 并降级为 SVG 文本图，不声称使用了不存在的渲染能力。
@@ -70,7 +73,7 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 ### Step 6 · 报告、账本与交付
 - `scripts/build_report.py` 只用 `work/06_stats.json` + 步骤记录生成 `output/analysis_report.md`；正文数字由代码 f-string 回填，不手敲。
 - 同一过程生成 `output/traceability.json`：每个数字 → `step_id` → 结果字段 → `source_file#row_id/source_line`；报告末尾附"数字出处"小节。
-- 用 `scripts/contract_adapter.py` 对齐真实契约，写 `/app/output/result.json` 与 `_contract_report.json`。
+- 用 `scripts/contract_adapter.py` 对齐真实契约：先精确/别名匹配，再按字段名+description 做语义槽位填充（steps/report/figures/traceability/stats/descriptive/correlation/regression/quality_checks 等），最后按类型安全兜底；写 `/app/output/result.json` 与 `_contract_report.json`，空缺字段如实标注。
 - `scripts/verify.py` 跑五项自检 → `output/verification.json`；不过则把 `status` 改回 `partial`。
 - 输出清单：`result.json` / `analysis_report.md` / `clean_table.csv` / `figure1.svg` / `figure_code.py` / `pipeline_snapshot.py` / `steps.json` / `traceability.json` / `verification.json` / `README.md` / `change_log.csv` / `rules.json` / `stats.json` / `sqlite_checks.json`（无库时省略）。
 

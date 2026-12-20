@@ -8,16 +8,16 @@
 
 ## 好作品
 
-- **入口与分工**：`SKILL.md` 定义触发条件、硬规则 H1–H8、六步主流程和失败处理表；`scripts/pipeline.py` 负责编排，`profile_inputs.py` 做材料盘点与角色推断，`clean_table.py` 执行外置规则并留变更日志，`analyze.py` 做前提校验与统计，`plot_figure.py` 出 SVG 并保存绘图代码，`build_report.py` 数字回填并生成账本，`contract_adapter.py` 动态对齐当次 `output_contract`，`verify.py` 做五项交付前自检，`feedback.py` 把平台评语转成修订清单。
-- **主流程**：先读 case.json 的 `output_contract` → 盘点表格/SQLite 与编码 → 执行外置清洗规则（哨兵/空串标缺失、真值 0 保留、重复行可回查）→ 前提校验后选参数/非参数方法并给效应量与 CI → 由统计结果生成图 → 用同一计算结果回填报告与 `traceability.json` → 契约对齐 + 五项自检。
-- **判断规则**：字段角色优先用 `configs/defaults.yaml` 的 hints，再按基数/dtype 推断；宽表（默认 ≥4 列）的完全重复行保留首行，窄表只标记；正态性与方差齐性通过才用参数检验；样本不足、除零、零方差一律写 `partial` 或 `null`，不补 0。
+- **入口与分工**：`SKILL.md` 定义触发条件、硬规则 H1–H8、六步主流程和失败处理表；`scripts/pipeline.py` 负责编排，`profile_inputs.py` 做材料盘点、任务意图抽取与角色推断，`clean_table.py` 执行外置规则并留变更日志，`analyze.py` 做前提校验、全数值列描述、相关矩阵与按需回归，`plot_figure.py` 出 SVG 主图/PNG 预览并保存绘图代码，`build_report.py` 数字回填并生成账本，`contract_adapter.py` 动态对齐当次 `output_contract` 并按字段名+描述做语义槽位填充，`verify.py` 做五项交付前自检，`feedback.py` 把平台评语转成修订清单。
+- **主流程**：先读 case.json 的 `output_contract` 和 task.md 的任务意图 → 盘点表格/SQLite 与编码 → 执行外置清洗规则（哨兵/空串标缺失、真值 0 保留、重复行可回查）→ 前提校验后选参数/非参数方法并给效应量与 CI，同时做全数值列描述与相关分析 → 由统计结果生成图 → 用同一计算结果回填报告与 `traceability.json` → 契约对齐 + 五项自检。
+- **判断规则**：分析角色优先取任务说明点名的目标变量/分组列，其次用 `configs/defaults.yaml` 的 hints，再按基数/dtype 推断；宽表（默认 ≥4 列）的完全重复行保留首行，窄表只标记；正态性与方差齐性通过才用参数检验；样本不足、除零、零方差一律写 `partial` 或 `null`，不补 0。
 - **怎么复用**：换一份同结构材料只需改 case.json 的材料路径与 `configs/defaults.yaml` 的阈值；`--case/--out/--work/--data-root/--seed` 都是命令行参数，没有写死盘符。
 - **边界**：不推断缺失值、不补造科学数据、不做因果推断；SQLite 不可用时跳过库段并写明；需要出版级排版或外部知识补数的任务不适用。
 
 ## 好效果
 
 - **验证环境**：本机 Python 3.13、pandas/numpy/scipy/matplotlib/pyyaml；数据为按题面口径本地复刻的 Wine(178 注入故障版)、Iris(150 bezdek 注入故障版)、Concrete(1030) 与真实 SQLite 库，不是平台正式案例。
-- **对照方式**：同一输入分别产出"无 Skill 基线"与"加载 Skill"的产物；基线只有结论性报告与最简 result.json，加载后产出 6 条步骤记录（每段含输入/规则/结果/状态/证据）、逐格变更日志、79 条数字出处账本、SVG 图与绘图代码、五项自检报告。
-- **可核对的观察**：Wine 本地复刻中，原始 180 行经规则处理后保留 178 行、删除 2 行完全重复，行守恒 180=178+2；组间比较先给出前提校验结果，再选单因素方差分析并同时给出 eta² 与 95% CI；报告里 `n=178`、`mean=13.0006`、`p=3.32e-36` 等数字都能在 `traceability.json` 中回到 `04_stats` 与清洗表行号。
-- **稳定性观察**：同一版本在 Iris（分类标签大小写/空白变体，组数归一到 3）与 Concrete（大宽表、零膨胀列）本地复刻数据上均能跑完，五项自检 all_pass，状态诚实；配置里明确记录 seed=20261214，图形与报告可重跑。
-- **已知限制**：本地数据与本地测评器只是规则化代理，不等于网站侧评分；GitHub 目录需先上传并确认未登录可访问，链接才有效；平台评语回来后按 `references/feedback_playbook.md` 在新版本副本上定点修改，不把分数写进提交文件。
+- **对照方式**：同一输入分别产出"无 Skill 基线"与"加载 Skill"的产物；基线只有结论性报告与最简 result.json，加载后产出 6 条步骤记录（每段含输入/规则/结果/状态/证据）、逐格变更日志、146 条数字出处账本、SVG 图与绘图代码、五项自检报告。
+- **可核对的观察**：Wine 本地复刻中，原始 180 行经规则处理后保留 178 行、删除 2 行完全重复，行守恒 180=178+2；组间比较先给出前提校验结果，再选单因素方差分析并同时给出 eta² 与 95% CI；报告里 `n=178`、`mean=13.0006`、`p=3.32e-36` 等数字都能在 `traceability.json` 中回到 `04_stats` 与清洗表行号。v4 还对所有数值列做了描述统计，并给出按 |r| 排序的相关对。
+- **稳定性观察**：Wine、Iris（标签变体归一到 3 组）与 Concrete（大宽表）本地复刻均五项自检 all_pass；另用"契约字段名完全不同"的压力案例验证 `defaulted_by_type=[]`、`missing=[]`，并用 task.md 点名 `class`/`alcohol` 的案例验证目标变量优先。matplotlib 缺失时实测降级为纯 SVG 图并标记 `tool_missing`，不编造 PNG。
+- **已知限制**：本地数据与本地测评器只是规则化代理，不等于网站侧评分；GitHub 目录已上传并匿名回读验证；平台评语回来后按 `references/feedback_playbook.md` 在新版本副本上定点修改，不把分数写进提交文件。

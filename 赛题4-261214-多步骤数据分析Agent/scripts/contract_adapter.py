@@ -183,19 +183,106 @@ def _default_for(t: str):
             "array": [], "object": {}}.get(t, None)
 
 
+# 语义槽位：字段名/描述里出现关键词时，用真实计算产物填充，而不是空壳默认值。
+# 顺序很重要：更具体的槽位放在前面。
+SEMANTIC_SLOTS = [
+    (("data_driven_summary", "key_finding", "finding"), lambda v: v.get("data_driven_summary") or v.get("summary")),
+    (("case_id",), lambda v: v.get("case_id")),
+    (("status", "state"), lambda v: v.get("status")),
+    (("traceability", "provenance", "lineage", "ledger"), lambda v: v.get("traceability")),
+    (("quality_check", "verification", "self_check", "checks"), lambda v: v.get("quality_checks")),
+    (("change_log", "changes", "transform_log", "audit"), lambda v: v.get("changes")),
+    (("cleaned_table", "cleaned_data", "clean_table", "cleaned_csv"), lambda v: v.get("clean_table")),
+    (("descriptive", "profile", "distribution"), lambda v: v.get("descriptive_all")),
+    (("correlation",), lambda v: v.get("correlation_pairs")),
+    (("regression", "ols", "coefficient"), lambda v: v.get("regression")),
+    (("statistics", "statistical", "stats", "metrics", "results", "analysis"), lambda v: v.get("stats") or v.get("overall")),
+    (("figure", "plot", "chart", "image"), lambda v: v.get("figures")),
+    (("report", "markdown", "narrative"), lambda v: v.get("report")),
+    (("steps", "stage", "pipeline", "workflow", "trace_step"), lambda v: v.get("steps")),
+    (("source", "evidence", "locator", "citation"), lambda v: v.get("sources") or v.get("traceability")),
+    (("uncertainty", "limitation", "open_question"), lambda v: v.get("uncertainty")),
+    (("rule", "policy", "config"), lambda v: v.get("rules")),
+    (("sql", "sqlite", "database", "query"), lambda v: v.get("sqlite_checks")),
+    (("code", "script", "program"), lambda v: v.get("code")),
+    (("artifact", "file", "output", "deliverable"), lambda v: v.get("artifacts")),
+    (("summary", "abstract", "conclusion", "answer"), lambda v: v.get("summary") or v.get("data_driven_summary")),
+]
+
+
+def semantic_pick(name: str, desc: str, values: dict):
+    hay = f"{name} {desc}".lower()
+    for keys, getter in SEMANTIC_SLOTS:
+        if any(k in hay for k in keys):
+            v = getter(values)
+            if v is not None and v != "" and v != [] and v != {}:
+                return v, True
+    return None, False
+
+
+def _coerce(val, typ: str):
+    """按契约类型把真实值转成合适结构；转不了就返回 (None, False)。"""
+    if typ in ("string", "str"):
+        if isinstance(val, str):
+            return val, True
+        try:
+            return json.dumps(val, ensure_ascii=False, default=str), True
+        except Exception:
+            return None, False
+    if typ in ("array", "list"):
+        if isinstance(val, list):
+            return val, True
+        if isinstance(val, dict):
+            return [val], True
+        return [val], True
+    if typ in ("object", "dict"):
+        if isinstance(val, dict):
+            return val, True
+        if isinstance(val, list):
+            return {"items": val}, True
+        return {"value": val}, True
+    if typ in ("number", "integer", "int", "float"):
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None, False
+        return (int(val) if typ in ("integer", "int") else val), True
+    if typ in ("boolean", "bool"):
+        return bool(val), True
+    return val, True
+
+
+def _semantic_default(spec: dict, values: dict):
+    """仍无命中时，按类型给"语义上安全的通用产物"，不编数字。"""
+    t = spec.get("type", "unknown")
+    if t in ("string", "str"):
+        return values.get("data_driven_summary") or values.get("summary") or ""
+    if t in ("array", "list"):
+        return list(values.get("artifacts") or [])
+    if t in ("object", "dict"):
+        return dict(values.get("stats") or {})
+    if t in ("boolean", "bool"):
+        return (values.get("status") == "success")
+    return None
+
+
 def build_result(case: dict, values: dict, artifacts: list[str], contract: dict) -> tuple[dict, dict]:
     result: dict = {}
-    filled, missing, defaulted = [], [], []
+    filled, semantic, missing, defaulted = [], [], [], []
 
-    # 契约字段优先落位
+    # 契约字段优先落位：精确/别名 → 字段名+描述的语义槽 → 类型安全兜底
     for name, spec in contract.items():
         val, ok = _pick(name, values)
+        source = "values"
+        if not ok:
+            val, ok = semantic_pick(name, spec.get("desc", ""), values)
+            source = "semantic"
         if ok:
+            val, ok = _coerce(val, spec["type"])
+        if ok and val is not None:
             result[name] = val
-            filled.append(name)
+            (filled if source == "values" else semantic).append(name)
         else:
-            d = _default_for(spec["type"])
-            if d is None and spec["type"] == "unknown":
+            d = _semantic_default(spec, values) if spec["type"] != "unknown" else None
+            if d is None:
                 missing.append(name)
             else:
                 result[name] = d
@@ -222,6 +309,7 @@ def build_result(case: dict, values: dict, artifacts: list[str], contract: dict)
         "contract_source": case.get("__contract_source__", ""),
         "contract_fields": {k: v["type"] for k, v in contract.items()},
         "filled_from_values": sorted(filled),
+        "semantic_filled": sorted(semantic),
         "defaulted_by_type": sorted(defaulted),
         "missing": sorted(missing),
         "note": "missing 中的字段无法按类型推断，必须在 Skill 里补齐后再交付；"

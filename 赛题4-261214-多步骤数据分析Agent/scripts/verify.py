@@ -45,7 +45,7 @@ def main():
     report = ""
     if os.path.isfile(report_path):
         report = open(report_path, encoding="utf-8").read()
-    tokens = {t for t in re.findall(r"\b\d+\.?\d*(?:[eE][-+]?\d+)?\b", report) if len(t) >= 2}
+    tokens = {t for t in re.findall(r"(?<![\w.])[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?\b", report) if len(t) >= 2}
     unmapped = sorted(t for t in tokens if t not in ledger)
     steps = load(os.path.join(out, "steps.json")) or []
     step_ids = {s.get("step_id") for s in steps if isinstance(s, dict)}

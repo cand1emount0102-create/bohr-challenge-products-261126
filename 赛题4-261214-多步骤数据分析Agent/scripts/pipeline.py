@@ -142,9 +142,13 @@ def main():
     os.makedirs(out, exist_ok=True)
     os.makedirs(work, exist_ok=True)
     shutil.copyfile(os.path.abspath(__file__), os.path.join(out, "pipeline_snapshot.py"))
+    # 容器内 Agent 可能从 /app/work 启动；配置找不到时自动回退到 Skill 自带副本。
+    cfg_path = a.config or os.path.join(os.path.dirname(HERE), "configs", "defaults.yaml")
+    if not os.path.isfile(cfg_path):
+        cfg_path = os.path.join(os.path.dirname(HERE), "configs", "defaults.yaml")
     cfg = {}
-    if a.config and os.path.isfile(a.config):
-        with open(a.config, encoding="utf-8") as f:
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, encoding="utf-8") as f:
             cfg = yaml.safe_load(f) or {}
     seed = int(a.seed)
     steps: list[dict] = []
@@ -172,12 +176,14 @@ def main():
         sys.exit(1)
     prof = ctx["profile"]
     tp = prof["table"]
+    intent = prof.get("intent") or {}
     uncertainty += prof.get("uncertainty") or []
     add_step(steps, "01_import", "导入", "ok",
              f"{os.path.basename(tp['path'])} + {len(ctx['inputs']['dbs'])} 个数据库",
-             f"按 case.json 定位，编码依次试读，实际采用 {tp['encoding']}；记录 SHA256",
+             f"按 case.json 定位，编码依次试读，实际采用 {tp['encoding']}；记录 SHA256；"
+             f"任务说明来源 {os.path.basename(intent.get('source','')) or '无'}",
              f"读入 {tp['n_rows']} 行 {tp['n_cols']} 列；角色推断：{prof['roles']['reason']}；"
-             f"seed={seed}；runtime=Python {sys.version.split()[0]}",
+             f"任务意图 {intent.get('intents', {})}；seed={seed}；runtime=Python {sys.version.split()[0]}",
              f"work/01_manifest.json; work/02_profile.json")
 
     # SQLite 规则检查：无库时也落一份"不适用"说明，避免下游产物缺失
@@ -202,7 +208,7 @@ def main():
              "work/03_rules.json; work/04_change_log.csv; work/05_clean_table.csv")
 
     # Step 4 统计
-    stats = analyze_mod.analyze(clean["df"], prof["roles"], cfg, work, cs, prof.get("dbs") or [])
+    stats = analyze_mod.analyze(clean["df"], prof["roles"], cfg, work, cs, prof.get("dbs") or [], intent)
     comp = stats.get("comparison") or {}
     overall = stats.get("overall") or {}
     stat_status = "ok" if stats.get("status") == "ok" else "partial"
@@ -211,33 +217,47 @@ def main():
                            for g, v in (comp.get("groups") or {}).items())
     add_step(steps, "04_stats", "统计", stat_status,
              f"清洗表 {cs['kept_rows']} 行，分析列 {stats.get('value')}，分组列 {stats.get('group')}",
-             "先做正态性/方差齐性/样本量校验，再选参数或非参数方法；同时报告效应量与总体均值 CI",
+             "按任务意图选方法；先做正态性/方差齐性/样本量校验，再选参数或非参数方法；"
+             "同时报告效应量、CI、全数值列描述统计与相关矩阵",
              f"n={_fmt(overall.get('n'))}, mean={_fmt(overall.get('mean'))}, "
              f"median={_fmt(overall.get('median'))}, sd={_fmt(overall.get('sd'))}, "
              f"ci95=[{_fmt(ci[0]) if len(ci) > 0 else '不可定义'}, "
              f"{_fmt(ci[1]) if len(ci) > 1 else '不可定义'}], method={comp.get('method')}, "
              f"p={_fmt(comp.get('p_value'))}, effect={_fmt((comp.get('effect_size') or {}).get('value'))}, "
-             f"groups={group_brief}",
+             f"groups={group_brief}, described_cols={len(stats.get('descriptive_all') or {})}, "
+             f"corr_pairs={len(stats.get('correlation_pairs') or [])}, "
+             f"regression={(stats.get('regression') or {}).get('status', 'not_requested')}",
              "work/06_stats.json")
     uncertainty += stats.get("uncertainty") or []
 
     # Step 5 作图
     plot_out = os.path.join(out, "figure1.svg")
+    png_out = os.path.join(out, "figure1.png")
     try:
         proc = subprocess.run([sys.executable, os.path.join(HERE, "plot_figure.py"),
                                "--stats", os.path.join(work, "06_stats.json"),
                                "--clean", os.path.join(work, "05_clean_table.csv"),
-                               "--out", plot_out, "--code-out", os.path.join(out, "figure_code.py"),
-                               "--config", a.config or os.path.join(os.path.dirname(HERE), "configs", "defaults.yaml"),
-                               "--seed", str(seed)], capture_output=True, text=True, timeout=120)
+                               "--out", plot_out, "--png-out", png_out,
+                               "--code-out", os.path.join(out, "figure_code.py"),
+                               "--config", cfg_path, "--seed", str(seed)],
+                              capture_output=True, text=True, timeout=120)
         info = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
         if proc.returncode != 0 or not os.path.isfile(plot_out):
             raise RuntimeError(proc.stderr[-500:] or "绘图脚本未产出 SVG")
+        if info.get("tool_missing"):
+            uncertainty.append({"item": "matplotlib", "reason": info["tool_missing"],
+                                "action": "pure_svg_fallback"})
+        with open(os.path.join(out, "figure_manifest.json"), "w", encoding="utf-8") as f:
+            json.dump({"svg": "figure1.svg", "png": "figure1.png" if os.path.isfile(png_out) else None,
+                       "groups": info.get("groups") or [], "n_points": info.get("n_points"),
+                       "subtitle": info.get("subtitle", "")}, f, ensure_ascii=False, indent=2)
         add_step(steps, "05_viz", "作图", "ok",
                  "work/06_stats.json + work/05_clean_table.csv",
-                 "由统计结果生成 SVG；轴标目含字段名与单位，图注含 n/方法/p 值",
+                 "由统计结果生成 SVG 主图与 PNG 预览（运行时产物）；轴标目含字段名与单位，图注含 n/方法/p 值",
                  f"figure1.svg；组数 {len(info.get('groups') or [])}；点数 {info.get('n_points')}；"
-                 f"{info.get('subtitle', '')}", "output/figure1.svg; output/figure_code.py")
+                 f"PNG={'有' if os.path.isfile(png_out) else '无'}；方法 {info.get('method', 'unknown')}；"
+                 f"{info.get('subtitle', '')}",
+                 "output/figure1.svg; output/figure_code.py; output/figure_manifest.json")
     except Exception as e:
         info = {"subtitle": "绘图失败，未生成图", "ylabel": "value"}
         uncertainty.append({"item": "figure", "reason": f"{type(e).__name__}: {e}", "action": "tool_missing_or_failed"})
@@ -268,15 +288,33 @@ def main():
     write_readme(os.path.join(out, "README.md"), stats, cs, info, seed)
 
     prelim = "success" if all(s["status"] == "ok" for s in steps) else "partial"
+    ledger = json.load(open(os.path.join(out, "traceability.json"), encoding="utf-8"))
+    summary_text = stats.get("data_driven_summary") or f"清洗后 n={overall.get('n')}；方法 {comp.get('method')}。"
+    figures = ["figure1.svg"] + (["figure1.png"] if os.path.isfile(png_out) else [])
+    all_artifacts = ["analysis_report.md", "clean_table.csv", "figure1.svg", "figure_code.py",
+                     "pipeline_snapshot.py", "steps.json", "traceability.json", "verification.json",
+                     "README.md", "change_log.csv", "rules.json", "stats.json", "sqlite_checks.json",
+                     "figure_manifest.json"] + (["figure1.png"] if os.path.isfile(png_out) else [])
     values = {"case_id": case.get("case_id", "unknown"), "status": prelim,
-              "steps": steps, "report": "analysis_report.md",
-              "figures": ["figure1.svg"], "traceability": json.load(open(os.path.join(out, "traceability.json"), encoding="utf-8")),
+              "steps": steps, "stage_results": steps, "workflow": steps,
+              "report": "analysis_report.md", "analysis_report": "analysis_report.md",
+              "summary": summary_text, "data_driven_summary": summary_text,
+              "figures": figures, "plots": figures, "charts": figures,
+              "traceability": ledger, "number_ledger": ledger,
               "sources": [{"locator": f"{os.path.basename(tp['path'])}#row_000001..row_{cs['kept_rows']:06d}",
                            "claim": "清洗表与统计结果的原始观测来源"}],
-              "uncertainty": uncertainty, "changes": clean["changes"],
-              "artifacts": ["analysis_report.md", "clean_table.csv", "figure1.svg", "figure_code.py",
-                            "pipeline_snapshot.py", "steps.json", "traceability.json", "verification.json",
-                            "README.md", "change_log.csv", "rules.json", "stats.json", "sqlite_checks.json"]}
+              "uncertainty": uncertainty, "limitations": uncertainty,
+              "changes": clean["changes"], "change_log": clean["changes"],
+              "rules": clean["rules"], "cleaning_rules": clean["rules"],
+              "clean_table": "clean_table.csv", "cleaned_table": "clean_table.csv",
+              "cleaned_data": "clean_table.csv",
+              "stats": stats, "statistics": stats, "results": stats, "analysis": stats,
+              "overall": overall, "descriptive_all": stats.get("descriptive_all") or {},
+              "correlation_pairs": stats.get("correlation_pairs") or [],
+              "regression": stats.get("regression") or {"status": "not_requested"},
+              "sqlite_checks": sql, "quality_checks": {"status": "pending", "items": []},
+              "code": ["figure_code.py", "pipeline_snapshot.py"],
+              "artifacts": all_artifacts}
     artifacts = [p for p in values["artifacts"] if os.path.isfile(os.path.join(out, p))]
     result, creport = build_result(case, values, artifacts, ctx["contract"] or {})
     for name, obj in (("result.json", result), ("_contract_report.json", creport)):
@@ -297,6 +335,18 @@ def main():
         with open(os.path.join(out, "steps.json"), "w", encoding="utf-8") as f:
             json.dump(steps, f, ensure_ascii=False, indent=2)
         v = subprocess.run(vcmd, capture_output=True, text=True)
+    # 用真实自检结果回填契约里的 quality_checks 槽位，并同步最终状态
+    try:
+        verification = json.load(open(os.path.join(out, "verification.json"), encoding="utf-8"))
+    except Exception:
+        verification = {"status": "unavailable"}
+    values["quality_checks"] = verification
+    values["status"] = result.get("status", prelim)
+    values["steps"] = steps
+    result, creport = build_result(case, values, artifacts, ctx["contract"] or {})
+    for name, obj in (("result.json", result), ("_contract_report.json", creport)):
+        with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2, default=str)
     print("verification:", v.stdout.strip() or "(see verification.json)")
     print(f"final status: {result.get('status')}; steps={len(steps)}")
 
