@@ -36,6 +36,19 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 
 ## 3. 主流程
 
+### 首选：零参数一键运行
+平台容器里 Agent 只需运行一条命令即可跑完全链，不必记路径与参数顺序：
+
+```bash
+python scripts/auto_run.py
+```
+
+`auto_run.py` 自动定位 `case.json`（优先 `/input/case.json`，其次环境变量 `CASE_JSON`、当前目录）、
+从 case 的文件路径推断材料根目录、选 `/app/output` 与 `/app/work`（不可写则退回用户目录），
+调用 `pipeline.py` 五段编排，落盘 `result.json` 后打印一行 `DONE` 摘要。
+任何失败都写 `status=failed` 的 `result.json` 并打印诊断，不静默退出。
+需要精确控制时才用下面带参数的 `pipeline.py`（二者产出同一套产物）。
+
 ### Step 1 · 读契约与材料（必须先做）
 - 读 `case.json` → 递归定位 `output_contract`（支持 `fields/properties/items/required` 等包装）。
 - 读 `task.md`、数据字典（若存在）、资源清单，列出字段语义、单位、QC 规则、主键和未知项。
@@ -65,10 +78,10 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 - 输出 `work/06_stats.json`，`sources` 指向清洗表与具体行。
 
 ### Step 5 · 作图（可复核）
-- 调用 `scripts/plot_figure.py` 由统计结果生成 SVG 主图与 PNG 预览（PNG 只在运行时产物里，不进提交包）；分组数据画箱线图 + 均值点，无分组画直方图；轴标目含字段名与单位（未知写 `unit unknown`）。
-- 图注写清 n、分组、误差定义、检验方法与 p 值，全部取自 `work/06_stats.json`。
-- 同时把本次实际执行的绘图代码写到 `output/figure_code.py`，并把 `pipeline.py` 快照写到 `output/pipeline_snapshot.py`，保证他人可重跑。
-- 字体缺失、后端不可用等异常记 `tool_missing` 并降级为 SVG 文本图，不声称使用了不存在的渲染能力。
+- **首选 `scripts/chart_engine.py`**：纯标准库（zlib+struct 手写 PNG 编码器），由统计结果确定性生成 SVG 主图 **和真 PNG 位图预览**，不依赖 matplotlib。分组数据画箱线图 + 均值 ±SD + 散点，无分组画直方图；轴标目含字段名与单位（未知写 `unit unknown`）。
+- 同一组几何量同时输出 SVG 与 PNG，二者同源、可复算；PNG 是运行时产物（不进提交包），供检查器打开预览。图注写清 n、分组、误差定义、检验方法与 p 值，全部取自 `work/06_stats.json`。
+- 把实际执行的 `chart_engine.py` 复制到 `output/figure_code.py`，`pipeline.py` 快照写到 `output/pipeline_snapshot.py`，保证他人可重跑。
+- 若 `--png-out` 未产出或过小，记 `uncertainty=figure_png` 并保留 SVG，不虚构 PNG。若容器装有 matplotlib，可作为可选美化后端，但主链不依赖它。
 
 ### Step 6 · 报告、账本与交付
 - `scripts/build_report.py` 只用 `work/06_stats.json` + 步骤记录生成 `output/analysis_report.md`；正文数字由代码 f-string 回填，不手敲。
@@ -85,7 +98,9 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 | `scripts/profile_inputs.py` | 文件盘点、编码探测、角色推断 | 编码全失败 → `failed` 步骤 + `uncertainty` |
 | `scripts/clean_table.py` | 规则执行 + 变更日志 + 行数守恒 | 规则字段不存在 → 跳过该条并记 `rule_skipped` |
 | `scripts/analyze.py` | 前提校验、统计、效应量与 CI | 样本不足/除零 → 只出描述统计并标 `partial` |
-| `scripts/plot_figure.py` | 由统计结果生成 SVG 与图注 | 后端/字体缺失 → 记 `tool_missing`，用纯 SVG 退化 |
+| `scripts/chart_engine.py` | 纯标准库确定性生成 SVG + 真 PNG | PNG 未生成 → 记 `uncertainty`，保留 SVG |
+| `scripts/auto_run.py` | 零参数一键入口：自动定位 case/材料/输出并编排 | case 找不到 → 写 `status=failed` 的 result + 诊断 |
+| `scripts/plot_figure.py` | 可选 matplotlib 美化后端（主链不依赖） | matplotlib 缺失 → 由 chart_engine 兜底 |
 | `scripts/build_report.py` | 数字回填报告 + 证据账本 | 账本字段缺失 → 对应句子改为"待核验"，不填猜测数 |
 | `scripts/contract_adapter.py` | 动态对齐 output_contract | 契约缺失 → 只写通用字段 + 报告注明 |
 | `scripts/verify.py` | 五项交付前自检 | 任一项不过 → 返回非零，pipeline 将状态降为 partial |
@@ -115,6 +130,9 @@ description: 多步骤科研数据分析编排技能。当输入是科研表格�
 ## 7. 最小调用示例（示意，非平台正式案例结果）
 
 ```bash
+# 首选：零参数一键运行
+python scripts/auto_run.py
+# 或带参数精确控制
 python scripts/pipeline.py --case /input/case.json --out /app/output --work /app/work \
   --config configs/defaults.yaml --seed 20261214
 ```

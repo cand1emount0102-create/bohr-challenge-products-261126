@@ -94,8 +94,9 @@ def write_readme(path: str, stats: dict, summary: dict, figure_info: dict, seed:
 CSV/XLSX 表格与可选 SQLite 库的多步骤科研分析：导入、清洗、统计、作图、报告。
 
 ## 依赖
-Python 3.13、pandas、numpy、scipy、matplotlib、pyyaml。绘图 backend 为 Agg；
-字体缺失时按 `configs/defaults.yaml` 的 font_family 降级，并在步骤记录里标 `tool_missing`。
+Python 3.13、pandas、numpy、scipy、pyyaml；**绘图不需要 matplotlib**，
+由 `chart_engine.py` 用标准库 zlib/struct 确定性生成 SVG + 真 PNG。matplotlib 仅作可选美化。
+`auto_run.py` 为零参数一键入口，自动定位 case/材料目录/输出目录。
 
 ## 示例（本次实跑，不是平台正式案例）
 ```bash
@@ -230,38 +231,41 @@ def main():
              "work/06_stats.json")
     uncertainty += stats.get("uncertainty") or []
 
-    # Step 5 作图
+    # Step 5 作图：确定性引擎优先（纯标准库出 SVG + 真 PNG，不依赖 matplotlib）
     plot_out = os.path.join(out, "figure1.svg")
     png_out = os.path.join(out, "figure1.png")
     try:
-        proc = subprocess.run([sys.executable, os.path.join(HERE, "plot_figure.py"),
+        shutil.copyfile(os.path.join(HERE, "chart_engine.py"), os.path.join(out, "figure_code.py"))
+        proc = subprocess.run([sys.executable, os.path.join(HERE, "chart_engine.py"),
                                "--stats", os.path.join(work, "06_stats.json"),
                                "--clean", os.path.join(work, "05_clean_table.csv"),
-                               "--out", plot_out, "--png-out", png_out,
-                               "--code-out", os.path.join(out, "figure_code.py"),
-                               "--config", cfg_path, "--seed", str(seed)],
+                               "--out", plot_out, "--png-out", png_out],
                               capture_output=True, text=True, timeout=120)
         info = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
         if proc.returncode != 0 or not os.path.isfile(plot_out):
-            raise RuntimeError(proc.stderr[-500:] or "绘图脚本未产出 SVG")
-        if info.get("tool_missing"):
-            uncertainty.append({"item": "matplotlib", "reason": info["tool_missing"],
-                                "action": "pure_svg_fallback"})
+            raise RuntimeError(proc.stderr[-500:] or "确定性绘图未产出 SVG")
+        has_png = os.path.isfile(png_out) and os.path.getsize(png_out) > 100
+        if not has_png:
+            uncertainty.append({"item": "figure_png", "reason": "PNG 未生成或过小",
+                                "action": "svg_only"})
         with open(os.path.join(out, "figure_manifest.json"), "w", encoding="utf-8") as f:
-            json.dump({"svg": "figure1.svg", "png": "figure1.png" if os.path.isfile(png_out) else None,
+            json.dump({"svg": "figure1.svg", "png": "figure1.png" if has_png else None,
+                       "png_bytes": info.get("png_bytes", 0),
                        "groups": info.get("groups") or [], "n_points": info.get("n_points"),
-                       "subtitle": info.get("subtitle", "")}, f, ensure_ascii=False, indent=2)
+                       "subtitle": info.get("subtitle", ""), "method": info.get("method", "deterministic")},
+                      f, ensure_ascii=False, indent=2)
         add_step(steps, "05_viz", "作图", "ok",
                  "work/06_stats.json + work/05_clean_table.csv",
-                 "由统计结果生成 SVG 主图与 PNG 预览（运行时产物）；轴标目含字段名与单位，图注含 n/方法/p 值",
+                 "由统计结果确定性生成 SVG 主图与真 PNG 预览（纯标准库光栅化，不依赖 matplotlib）；"
+                 "轴标目含字段名与单位，图注含 n/方法/p 值",
                  f"figure1.svg；组数 {len(info.get('groups') or [])}；点数 {info.get('n_points')}；"
-                 f"PNG={'有' if os.path.isfile(png_out) else '无'}；方法 {info.get('method', 'unknown')}；"
-                 f"{info.get('subtitle', '')}",
-                 "output/figure1.svg; output/figure_code.py; output/figure_manifest.json")
+                 f"PNG={'有' if has_png else '无'}({info.get('png_bytes', 0)} bytes)；"
+                 f"方法 {info.get('method', 'unknown')}；{info.get('subtitle', '')}",
+                 "output/figure1.svg; output/figure1.png; output/figure_code.py; output/figure_manifest.json")
     except Exception as e:
         info = {"subtitle": "绘图失败，未生成图", "ylabel": "value"}
         uncertainty.append({"item": "figure", "reason": f"{type(e).__name__}: {e}", "action": "tool_missing_or_failed"})
-        add_step(steps, "05_viz", "作图", "failed", "work/06_stats.json", "SVG 绘图，缺失后端时降级",
+        add_step(steps, "05_viz", "作图", "failed", "work/06_stats.json", "确定性 SVG+PNG 绘图",
                  f"绘图失败：{e}", "output/figure_code.py")
 
     # Step 6 报告 + 账本
