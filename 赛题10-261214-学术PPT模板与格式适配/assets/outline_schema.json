@@ -1,0 +1,45 @@
+{
+  "$schema": "outline.schema/v2",
+  "description": "work/outline.json 页级大纲结构：Agent 可改写后交给 build 步骤重跑（内容与证据分离）",
+  "type": "object",
+  "required": ["meta", "slides"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["title", "language", "slide_count"],
+      "properties": {
+        "title": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "language": {"type": "string", "examples": ["zh-CN", "en"]},
+        "slide_count": {"type": "integer", "maximum": 14}
+      }
+    },
+    "slides": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "layout", "title", "claim", "bullets", "evidence", "notes"],
+        "properties": {
+          "role": {"type": "string", "examples": ["封面", "背景与问题", "方法", "结果-图表", "结果-参数表", "局限", "结论"]},
+          "layout": {"type": "string", "enum": ["cover", "content", "figure"]},
+          "title": {"type": "string", "maxLength": 48},
+          "claim": {"type": "string"},
+          "bullets": {"type": "array", "items": {"type": "string"}},
+          "figure": {"type": ["string", "null"]},
+          "figure_ref": {"type": ["string", "null"]},
+          "figure_type": {"type": "string", "enum": ["data", "schematic"]},
+          "evidence": {
+            "type": "object",
+            "required": ["locator"],
+            "properties": {
+              "locator": {"type": "string", "examples": ["Fig. 4, p.6, Section 3.3"]},
+              "section": {"type": "string"},
+              "quote": {"type": "string"}
+            }
+          },
+          "notes": {"type": "string", "minLength": 8}
+        }
+      }
+    }
+  }
+}

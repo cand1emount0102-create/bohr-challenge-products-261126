@@ -1,0 +1,52 @@
+{
+  "version": "3.0",
+  "description": "Q10 学术 PPT 模板与格式适配规则表（可由 view 端或 Agent 覆写；run_pipeline 读取 constraints 的同名字段优先）",
+  "typography": {
+    "min_body_pt": 16,
+    "min_title_pt": 26,
+    "body_pt_floor": 18,
+    "title_pt_floor": 28,
+    "cover_title_pt": 36,
+    "max_body_size_levels": 2,
+    "body_size_range_pt": [16, 26],
+    "latin_font": "Calibri",
+    "east_asian_font": "Microsoft YaHei",
+    "title_color": "1F3864",
+    "body_color": "333333",
+    "accent_color": "2E75B6"
+  },
+  "layout_policy": {
+    "cover_placeholder_hints": ["title", "ctrTitle", "subTitle", "subtitle"],
+    "content_placeholder_hints": ["title", "body", "obj", "content"],
+    "fallback_order": ["Title Slide", "Title and Content", "Title Only", "Section Header", "Blank"],
+    "placeholder_rule": "标题与正文必须写入版式 <p:ph> 占位符；占位符缺失时才降级为文本框并记录偏差"
+  },
+  "figure_policy": {
+    "aspect_tolerance": 0.12,
+    "min_media_bytes": 1024,
+    "figure_box_in": {"x": 6.78, "y": 1.62, "w": 5.89, "h": 3.75},
+    "fit_mode": "contain",
+    "schematic_note": "题注含 schematic/illustration/not to scale 的图标注为示意，不作为实验测量数据解读"
+  },
+  "slide_policy": {
+    "slide_limit": 14,
+    "min_slides": 8,
+    "fixed_roles": ["封面", "背景与问题", "方法", "结果-参数表", "局限", "结论"],
+    "figure_roles": ["结果-图表"],
+    "notes_min_chars": 8,
+    "notes_jaccard_max": 0.62
+  },
+  "render_policy": {
+    "backend_order": ["soffice/libreoffice", "powerpoint COM (Windows)"],
+    "preview_dpi": 60,
+    "pdf_must_match_slide_count": true,
+    "forbid_fake_preview": true
+  },
+  "error_policy": {
+    "missing_figures": "缺图/位图不可读时不补造图片，保留文字要点并在 uncertainty 记录",
+    "missing_placeholder": "模板缺版式/占位符时按 fallback_order 降级，结果记入 template_audit",
+    "overflow_or_slide_limit": "文本溢出或页数超限时压缩要点/拆分页面，不把字号压到低于 min_body_pt",
+    "font_missing": "字体缺失时回退到模板主题字体 Calibri/Microsoft YaHei 并写入 render_log",
+    "export_failed": "导出失败时保留可编辑 pptx，render_log.tool_missing=true，不伪造预览"
+  }
+}
