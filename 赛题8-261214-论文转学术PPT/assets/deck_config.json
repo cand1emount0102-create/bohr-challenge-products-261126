@@ -1,0 +1,40 @@
+{
+  "default_slide_limit": 14,
+  "default_duration_minutes": 20,
+  "min_slides": 8,
+  "min_body_pt": 16,
+  "min_title_pt": 26,
+  "body_pt_candidates": [20, 19, 18, 17, 16],
+  "max_bullets_per_slide": 4,
+  "bullet_max_chars": 88,
+  "notes_jaccard_max": 0.55,
+  "key_number_rule": "value contains '.' or unit is '%' (from abstract/results/limitations/conclusion)",
+  "key_number_coverage_min": 1.0,
+  "max_title_chars": 112,
+  "layout": {
+    "title": "Title Slide",
+    "content": "Title and Content",
+    "fallback": "Title and Content"
+  },
+  "geometry": {
+    "title": [0.67, 0.30, 12.0, 1.25],
+    "body": [0.67, 1.75, 12.0, 4.95],
+    "body_with_picture": [0.67, 1.75, 4.95, 4.95],
+    "picture": [5.85, 1.95, 6.75, 3.797],
+    "cover_title": [0.85, 1.75, 11.63, 1.95],
+    "cover_subtitle": [1.0, 3.95, 11.33, 1.5]
+  },
+  "colors": {
+    "title": "1F3864",
+    "body": "333333",
+    "subtitle": "2E75B6",
+    "accent_bar": "1F4E79"
+  },
+  "fonts": {
+    "latin_fallback": "Calibri",
+    "ea_fallback": "Microsoft YaHei"
+  },
+  "style_overrides": {
+    "comment": "默认严格继承模板主题/母版/版式；仅在明确需要时改这里，并记录到 result.template_used.overrides"
+  }
+}

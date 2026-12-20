@@ -1,0 +1,94 @@
+{
+  "roles": {
+    "title": {
+      "plan_role": "封面",
+      "notes": "开场先给听众一个定位：今天只讲一条主线——问题、做法、关键证据和边界。提醒跨方向听众，术语第一次出现时会顺手解释，不需要提前读论文。"
+    },
+    "background": {
+      "plan_role": "背景与问题",
+      "default_title": "研究背景与科学问题",
+      "notes": "先用领域痛点把问题立起来，再落到本页的研究问题。这里可以稍微放慢语速，让听众带着问题进入下一页的方法部分；如果时间紧，只强调瓶颈与问题句。"
+    },
+    "question": {
+      "plan_role": "科学问题",
+      "default_title": "科学问题与研究思路",
+      "notes": "把研究问题复述成一句听众能记住的话，并点明作者用什么策略回应它。停顿一下确认听众跟上，再进入方法。"
+    },
+    "methods": {
+      "plan_role": "方法",
+      "default_title": "材料与方法",
+      "notes": "方法只交代能支撑后面证据的关键步骤与条件，操作细节留到提问环节。强调哪些对照是为了排除其他解释，不要逐条念参数。"
+    },
+    "schematic": {
+      "plan_role": "研究思路（示意）",
+      "default_title": "研究思路与结构设计（示意图）",
+      "notes": "提前说明这一页是结构设计的示意图，不是实验数据，避免听众把示意当成测量结果。用一句话串起合成路线，再过渡到结构表征。"
+    },
+    "results_structure": {
+      "plan_role": "结果-结构",
+      "default_title": "结构与配位环境",
+      "notes": "这一页让听众相信活性位点的存在形式。先说明谱学手段各自回答什么问题，再落到关键峰位与配位数；不要把图注念一遍。"
+    },
+    "results_optical": {
+      "plan_role": "结果-光学/载流子",
+      "default_title": "光吸收与载流子分离",
+      "notes": "把这一页当作承上启下：说明材料的光学响应和载流子寿命发生了什么变化，趋势比单个数字更重要。讲完顺手抛出下一页的性能问题。"
+    },
+    "results_performance": {
+      "plan_role": "结果-性能",
+      "default_title": "光催化性能与选择性",
+      "notes": "这是核心结果页：先报主产率和选择性，再给对照样品作为参照。提醒听众选择性的比较口径，并指出哪个对照排除了颗粒混杂的可能。"
+    },
+    "results_mechanism": {
+      "plan_role": "结果-机理",
+      "default_title": "反应机理与能垒",
+      "notes": "机理页分两步讲：先给原位光谱看到的中间体证据，再给理论计算的能垒差。核心一句话是界面同时降低了加氢能垒并抑制了脱附。"
+    },
+    "results_stability": {
+      "plan_role": "结果-稳定性",
+      "default_title": "稳定性与同位素标记",
+      "notes": "稳定性和同位素标记是可信度的兜底证据。说明循环次数与衰减幅度，并解释标记实验排除了什么替代解释；被追问细节时再展开。"
+    },
+    "results_other": {
+      "plan_role": "结果-其他",
+      "default_title": "关键结果",
+      "notes": "这一页只讲一个结论：先指出图表中的对照关系，再落到支撑它的数字。讲完用一句话过渡到下一页。"
+    },
+    "data_summary": {
+      "plan_role": "数据备查",
+      "default_title": "关键数据备查",
+      "notes": "这一页是备查数据，不主动逐条念；被追问具体数值时再翻到这里。重点是让每个数字都能回到论文的图表。"
+    },
+    "limitations": {
+      "plan_role": "局限",
+      "default_title": "局限与不确定性",
+      "notes": "主动讲边界比等被问更稳：逐条说明适用范围，并区分已证实与仍未回答的问题。把局限讲清楚反而增强听众对前面结论的信任。"
+    },
+    "conclusion": {
+      "plan_role": "结论",
+      "default_title": "结论与展望",
+      "notes": "用三句话收束：性能结果、结构原因、机理来源；再给未来方向。最后回到开场的问题，留出提问时间。"
+    }
+  },
+  "title_glossary": [
+    ["materials and methods", "材料与方法"],
+    ["catalyst synthesis", "催化剂合成"],
+    ["characterisation", "表征手段"],
+    ["characterization", "表征手段"],
+    ["photocatalytic tests", "光催化性能测试"],
+    ["theoretical calculation", "理论计算"],
+    ["structure and cu coordination environment", "结构与 Cu 配位环境"],
+    ["optical absorption and charge separation", "光吸收与载流子分离"],
+    ["photocatalytic performance and selectivity", "光催化性能与选择性"],
+    ["reaction mechanism", "反应机理"],
+    ["stability", "稳定性与同位素标记"],
+    ["limitations", "局限与不确定性"],
+    ["conclusion", "结论与展望"],
+    ["introduction", "引言"]
+  ],
+  "kind_figure_roles": ["schematic", "results_structure", "results_optical", "results_performance", "results_mechanism", "results_stability"],
+  "figure_picture": {
+    "enabled": true,
+    "use_for_roles": ["schematic", "results_structure", "results_optical", "results_performance", "results_mechanism", "results_stability", "results_other"]
+  }
+}
