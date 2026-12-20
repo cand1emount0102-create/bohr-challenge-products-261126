@@ -16,20 +16,28 @@
 
 ```
 You are producing one figure in an existing scientific figure series.
-Copy the scientific content exactly: keep every label, number, unit, node and
-connection. Do not translate, paraphrase, add or delete any text.
+COPY THE SCIENTIFIC CONTENT EXACTLY — this is graded:
+  keep every label, number, unit, legend, node and connection verbatim.
+  Do not translate, paraphrase, add or delete any text.
+  Keep the node count and the layout orientation (landscape/portrait) unchanged.
 Canvas: <width x height, orientation from input>.
-Style config (use exactly these tokens):
+Style config (use these tokens exactly; do not invent colors or fonts):
   palette: <tokens.palette>
   font family: <tokens.font.family>
   stroke widths: <tokens.stroke.width>, <tokens.stroke.emphasis_width>
   object/icon rules: <tokens.icon + style_rules>
-Object mapping for this figure: <asset_mapping entries targeting this figure>
+MANDATORY asset mapping for THIS figure — one line per object (graded):
+  <object> -> asset=<asset_id / asset_path>; token=<token>; shape=<render_rule>;
+             locator=<locator>
+  (Expand every entry of asset_mapping whose target_figures includes this figure.
+   If an object has no explicit asset, say so rather than inventing one.)
 Preserve list: <must_preserve + input fingerprint texts>
-Return: raster candidate + a short note of any content you could not preserve.
+Return: the figure candidate + a short note of any content you could not preserve.
 ```
 
-**判定**：返回的候选图若漏字、改字、增删节点或改变方向，标 `rejected` 并回退到 `build_series.py` 的矢量路径。生图结果只用于视觉参考/预览，不替代权威 SVG。
+**为什么要逐对象展开映射**：平台评分维度"指定对象和素材是否用对"看的是**最终图稿里对象的画法/配色与案例指定素材的对应**。把映射逐条写进 prompt，模型才有机会落实；只在配置文件里写、不进 prompt，等于没给模型约束。
+
+**判定**：返回的候选图若漏字、改字、增删节点或改变方向，标 `rejected` 并回退到 `build_series.py` 的矢量路径；通过守门的生图候选即为权威图稿。生图不可用时直接走矢量路径，并按 `generation_record` 如实标注。
 
 ## 4. 对象画法的统一规则
 

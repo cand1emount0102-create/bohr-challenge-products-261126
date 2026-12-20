@@ -46,11 +46,11 @@ def main():
     def add(name, ok, evidence):
         checks.append({"check": name, "pass": bool(ok), "evidence": evidence})
 
-    # 单图案例不应把"系列一致性"判成致命失败，但要显式留下不可验证的警告
+    # 图稿数量以案例为准：单图不判失败，只提示跨图一致性无法验证
     add("产出系列图", len(figs) >= 1, f"SVG 图稿 {len(figs)} 张")
     warnings = []
     if len(figs) == 1:
-        warnings.append("仅 1 张图：跨图风格一致性无法验证；按题面要求把 status 写为 partial 并在 uncertainty 说明")
+        warnings.append("仅 1 张图：跨图风格一致性无法验证，请在 uncertainty 如实说明；图稿数量以案例为准，不因单图判失败")
     add("图稿可编辑", all(f["n_text"] > 0 for _, f in figs),
         "；".join(f"{os.path.basename(p)} text={f['n_text']}" for p, f in figs))
     add("输入图稿指纹存在", bool(before_by_name), f"记录 {len(before_by_name)} 张输入指纹")
