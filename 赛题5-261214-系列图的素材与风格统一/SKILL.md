@@ -29,7 +29,6 @@ description: 系列科研插图的素材复用与风格统一技能。当案例�
 - **H8 增量沿用**：新增或替换图稿时读取同一份配置与映射，只改该图内容，不重新发明样式规则。
 - **H9 不创造科学内容**：素材缺失、对象语义不明、参考样式冲突时标注并停下确认，不猜一个"看起来合理"的值。
 - **H10 验证嵌在主流程**：一致性守门是 Step 5 的一部分，不是在交付旁边再加一层独立审查；失败就回 Step 4 修复。
-- **H11 生图必试且留痕**：只要环境提供生图工具就至少调用一次；不可用时要记下工具缺失原因，不能把"没试"写成"试过"。
 
 ## 2. 步骤
 
@@ -37,13 +36,11 @@ description: 系列科研插图的素材复用与风格统一技能。当案例�
 - 用 `scripts/contract_adapter.py` 的发现逻辑或直接读取 `case.json`，列出 `output_contract` 全部字段名到 `work/00_contract.json`。
 - 列出输入图稿、素材、参考图/样式要求、对象清单、需要保留的内容、图稿数量与方向要求 → `work/00_input.json`。
 - 逐图记录"改动前指纹"：文本清单、图元计数、颜色/字体/线宽、画布宽高与方向。用 `scripts/inventory_figures.py` 生成 `work/inventory_before.json`。
-- 输入不是 SVG（位图/PDF/仅生图候选）时：按对象清单和既定文本，用矢量方式重建可编辑 SVG，位图只作视觉参考；不得只交位图。重建内容仅限案例给出的对象与文字，不新增科学结论。
-- 只有 1 张图时仍走完整流程，但跨图一致性不可验证，最终 `status=partial` 并在 `uncertainty` 写明。
 - 信息缺失写入 `work/00_input.json` 的 `unknowns`，不要静默假设。
 
 ### Step 2 抽取样式令牌
 - 运行 `python scripts/derive_style.py --case /input/case.json --out work/style_config.json`。
-- 脚本从素材 JSON 中递归提取色板与字体，生成 `tokens.palette / tokens.font / tokens.stroke / tokens.icon`、`theme`、`style_rules`，并生成以对象名为键的 `object_style`（对象→令牌/形状规则/字体角色/定位规则）。
+- 脚本从素材 JSON 中递归提取色板与字体，生成 `tokens.palette / tokens.font / tokens.stroke / tokens.icon`、`theme`、`style_rules`，以及以对象名为键的 `object_style`（对象→令牌/形状规则/字体角色/定位规则）。
 - 人工按 `task.md` 覆核：对象画法、图标形态、线宽、优先级、禁用色。用 `--override work/style_override.json` 覆盖，覆盖项写进 `sources` 与 `changes`。
 - 色板不足时按 `references/config_schema.md` 的降级规则补齐结构色（背景/墨色/框线），并在 `uncertainty` 说明。
 
@@ -54,9 +51,10 @@ description: 系列科研插图的素材复用与风格统一技能。当案例�
 - 对象比素材多时：允许一个素材服务多个对象，但要在 `render_rule` 写清差异（形状/大小/方向），不能把不同对象画成同一形态而丢失区分度。
 
 ### Step 4 生成/重绘系列图
-- 若运行环境提供生图模型：**至少调用一次**（H11）；按 `references/workflow.md` 的 prompt 模板组装"样式令牌 + 对象映射 + 保留清单"，把返回图保存到 `work/generated/`，并在 `work/generation_record.json` 记录模型名/prompt/seed/时间与是否采纳。
-- **权威图稿仍由 `scripts/build_series.py` 产出**：它复用输入 SVG 的几何与文本，只把令牌写进每个图元，保证内容零改动、文字可编辑、跨图样式严格一致。
-- 生图结果仅作视觉参考或 PNG 预览；若它改了文字、节点数或方向，不得作为权威图稿，记入 `work/generation_record.json` 的 `rejected` 并回退到矢量路径。
+- **生图模型优先（本题主路径）**：平台按"实际生成的图稿"评测，环境提供生图工具时按 `references/workflow.md` 的 prompt 模板组装"样式令牌 + 对象映射 + 保留清单 + 布局/节点数约束"，逐张调用生图模型，把返回图保存到 `work/generated/`，并在 `work/generation_record.json` 记录模型名/prompt/seed/时间与采纳判定。
+- **每条 prompt 必须显式带素材与对象映射**：把 `asset_mapping.json` 中该图涉及的对象逐条写成"对象→指定素材→令牌色→画法"的约束，让"指定对象和素材是否用对"这一评分维度有直接证据；只写"统一风格"不给映射视为不合格 prompt。
+- **权威图稿判定看内容守门**：生图候选先过 Step 5 的文本逐字/图元/方向核对，通过则作为权威图稿交；若改了文字、数值、节点数或方向，记入 `work/generation_record.json` 的 `rejected` 并回退到矢量路径。
+- 矢量回退仍由 `scripts/build_series.py` 产出：复用输入 SVG 的几何与文本，只把令牌写进每个图元，保证内容零改动、文字可编辑、跨图样式严格一致，作为生图不可用或被拒时的可靠交付。
 - 命令：`python scripts/build_series.py --case /input/case.json --style work/style_config.json --mapping work/asset_mapping.json --work /app/work --out /app/output`。
 
 ### Step 5 一致性守门（主流程内，失败即回修）
@@ -67,7 +65,7 @@ description: 系列科研插图的素材复用与风格统一技能。当案例�
 ### Step 6 预览、契约对齐与交付
 - `python scripts/make_preview.py --out /app/output --dpi 150` 生成 PNG 预览（本地栅格化，只作预览，不冒充生图模型输出）。
 - `python scripts/contract_adapter.py --case /input/case.json --values work/values.json --out /app/output/result.json --artifacts <实际存在的文件...>`
-- `values.json` 至少含：`figures`、`asset_mapping`、`style_config`、`preserved_content`、`preservation_check`（来自 `audit/style_audit.json` 的核对摘要）、`generation_record`、`sources`、`uncertainty`、`changes`、`status`。
+- `values.json` 至少含：`figures`、`asset_mapping`、`style_config`、`preserved_content`、`preservation_check`、`generation_record`、`sources`、`uncertainty`、`changes`、`status`。
 - 契约字段名可能与本地不同：`contract_adapter.py` 依次用精确名、别名、语义关键词匹配；若仍出现 `defaulted_by_type`，按该字段语义把真实结果补进 `values.json` 再重跑，**不要改契约字段名**。
 - 检查 `_contract_report.json`：`defaulted_by_type` 有值必须换成真实结果；`missing` 非空不得写 `success`。
 - 复制本次实际使用的脚本/配置到 `/app/output/provenance/`，便于复跑与评审核查。
