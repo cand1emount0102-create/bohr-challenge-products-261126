@@ -68,27 +68,88 @@
       "plan_role": "结论",
       "default_title": "结论与展望",
       "notes": "用三句话收束：性能结果、结构原因、机理来源；再给未来方向。最后回到开场的问题，留出提问时间。"
+    },
+    "data_table": {
+      "default_title": "论文数据表",
+      "notes": "这一页是数据备查表，不逐格念；先指出行与列分别代表什么，再回到前面结论里对应的那一两行数字。被问到完整参数时直接指这张表，并说明所有数值均按论文表格原样转录。"
     }
   },
   "title_glossary": [
-    ["materials and methods", "材料与方法"],
-    ["catalyst synthesis", "催化剂合成"],
-    ["characterisation", "表征手段"],
-    ["characterization", "表征手段"],
-    ["photocatalytic tests", "光催化性能测试"],
-    ["theoretical calculation", "理论计算"],
-    ["structure and cu coordination environment", "结构与 Cu 配位环境"],
-    ["optical absorption and charge separation", "光吸收与载流子分离"],
-    ["photocatalytic performance and selectivity", "光催化性能与选择性"],
-    ["reaction mechanism", "反应机理"],
-    ["stability", "稳定性与同位素标记"],
-    ["limitations", "局限与不确定性"],
-    ["conclusion", "结论与展望"],
-    ["introduction", "引言"]
+    [
+      "materials and methods",
+      "材料与方法"
+    ],
+    [
+      "catalyst synthesis",
+      "催化剂合成"
+    ],
+    [
+      "characterisation",
+      "表征手段"
+    ],
+    [
+      "characterization",
+      "表征手段"
+    ],
+    [
+      "photocatalytic tests",
+      "光催化性能测试"
+    ],
+    [
+      "theoretical calculation",
+      "理论计算"
+    ],
+    [
+      "structure and cu coordination environment",
+      "结构与 Cu 配位环境"
+    ],
+    [
+      "optical absorption and charge separation",
+      "光吸收与载流子分离"
+    ],
+    [
+      "photocatalytic performance and selectivity",
+      "光催化性能与选择性"
+    ],
+    [
+      "reaction mechanism",
+      "反应机理"
+    ],
+    [
+      "stability",
+      "稳定性与同位素标记"
+    ],
+    [
+      "limitations",
+      "局限与不确定性"
+    ],
+    [
+      "conclusion",
+      "结论与展望"
+    ],
+    [
+      "introduction",
+      "引言"
+    ]
   ],
-  "kind_figure_roles": ["schematic", "results_structure", "results_optical", "results_performance", "results_mechanism", "results_stability"],
+  "kind_figure_roles": [
+    "schematic",
+    "results_structure",
+    "results_optical",
+    "results_performance",
+    "results_mechanism",
+    "results_stability"
+  ],
   "figure_picture": {
     "enabled": true,
-    "use_for_roles": ["schematic", "results_structure", "results_optical", "results_performance", "results_mechanism", "results_stability", "results_other"]
+    "use_for_roles": [
+      "schematic",
+      "results_structure",
+      "results_optical",
+      "results_performance",
+      "results_mechanism",
+      "results_stability",
+      "results_other"
+    ]
   }
 }

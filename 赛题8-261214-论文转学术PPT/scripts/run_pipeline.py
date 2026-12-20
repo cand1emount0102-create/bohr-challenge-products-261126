@@ -84,6 +84,10 @@ def main():
             sys.exit("draft_spec 失败")
     else:
         print(f"\n=== [4/8 draft_spec] ===\n已有 {spec}，保留 Agent 版本（如需重起草加 --redraft）")
+    # 4b 保守清理（去省略号/悬空词、去重、示意图限定语、表格裁剪；不改数字与定位）
+    if step("4b/8 polish_spec", [py, os.path.join(HERE, "polish_spec.py"),
+                                 "--work", work, "--config", cfg]) != 0:
+        sys.exit("polish_spec 失败")
     inputs = {}
     try:
         import json

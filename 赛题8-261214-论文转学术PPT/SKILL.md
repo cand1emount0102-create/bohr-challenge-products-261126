@@ -57,7 +57,10 @@ description: 论文转学术 PPT（Q8）。给定论文 PDF/TeX/文本与学术�
 
 ## 3. 标准流程（Step 0 → Step 8）
 
-> 最省事路径：先 `run_pipeline.py` 跑通全链路，再按 Step 4 审阅改写 `deck_spec.json` 并重跑（已有 spec 不会被覆盖）。
+> **最短路径（务必走完两步）**：
+> 1) `python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output` 跑通全链路；
+> 2) **打开 `/app/work/deck_spec.json`，把每页 bullets/notes 改写成目标语言（默认中文）**，再执行同一命令（已有 spec 不会被覆盖）。
+> 只跑第 1 步交付的是"脚本草稿"，`check_deck` 的 `language_style` 会失败；**改写 Step 4 是拿分的关键步骤，不可跳过**。
 
 ### Step 0 定位输入（先看再动）
 ```bash
@@ -117,6 +120,13 @@ python "$SKILL_DIR/scripts/draft_spec.py" --work /app/work
 > · `run_pipeline.py` 发现已有 `deck_spec.json` 的 case_id 与当前案例不一致时自动备份并重新起草，防跨案例串稿；
 > · `check_deck.py` 增加证据-页面引文对齐检查（evidence 点名的图表必须在本页出现）。
 
+### Step 4b 备稿清理（`polish_spec.py`，自动）
+```bash
+python "$SKILL_DIR/scripts/polish_spec.py" --work /app/work
+```
+去掉截断省略号/悬空连接词、合并重复要点、把示意图元说明条改为简短限定语、超长标题按安全位置压缩、按配置裁剪表格行列；
+若备注与页面过于相似会追加讲解动作。**不改数字、单位、图号与定位**；改写前版本备份在 `deck_spec.pre_polish.json`，报告在 `polish_report.json`。
+
 ### Step 5 生成可编辑 pptx（`build_deck.py`）
 ```bash
 python "$SKILL_DIR/scripts/build_deck.py" --spec /app/work/deck_spec.json \
@@ -124,7 +134,9 @@ python "$SKILL_DIR/scripts/build_deck.py" --spec /app/work/deck_spec.json \
   --out /app/output/deck.pptx --report /app/work/build_report.json
 ```
 在模板包上生成：移除模板样例页；每页用版式占位符（封面 `Title Slide`，内容页 `Title and Content`），
-图片等比嵌入右侧版位，备注写入 notesSlide（同时带 comments/notes master）；自动按版面计算 16–20pt 正文/26–30pt 标题。
+图片等比嵌入右侧版位（**支持同页 2 张图上下/并排**），**`table` 字段渲染为原生可编辑 PPT 表格**（按列宽/字号自适应，超界截断并告警），
+备注写入 notesSlide（带独立 notes theme，PowerPoint/LibreOffice 可正常打开）；自动按版面计算 16–20pt 正文/26–30pt 标题；
+Linux 上若模板主题中文字体缺失，正文改用 `fc-list` 找到的可用中文字体并在 `build_report.font_fallback` 记录（主题 part 不改）。
 
 ### Step 6 渲染预览（`render_preview.py`）
 ```bash
@@ -139,8 +151,10 @@ python "$SKILL_DIR/scripts/render_preview.py" --deck /app/output/deck.pptx \
 python "$SKILL_DIR/scripts/check_deck.py" --deck /app/output/deck.pptx --spec /app/work/deck_spec.json \
   --work /app/work --render-log /app/work/render_log.json --out /app/work/verification.json
 ```
-核对 20 项：deck 可解析、页数、模板五项继承、标题占位符、字号下限、无越界、备注齐全且不复述、主线九要素、
-关键数值全覆盖、无来源不明数值、图表引用真实且覆盖、证据映射逐页有效、slide_plan 完整、示意图标注、图片嵌入、预览页数一致。
+核对 20+ 项：deck 可解析、页数、模板五项继承、标题占位符、字号下限、无越界、备注齐全且不复述、**通用主线结构判据**
+（按 role/证据/数值判定，不绑定任何具体论文领域）、**关键数值覆盖率 ≥ `key_number_coverage_min`（默认 0.85）**、无来源不明数值、
+图表引用真实（0 编造）+ 覆盖率、证据映射逐页有效、slide_plan 完整、示意图限定语、图片嵌入、**原生表格内容抽检**、
+**zh-CN 语言风格提示**（非 critical，不达标请在 Step 4 改写）、预览页数一致。
 - 退出码 0=全过；3=有 critical 未过（看 `verification.json` 的 `checks[].pass=false`）。
 - 修法：缺数值 → 从 `paper_analysis.json` 找到该值所在原句补回对应页；缺要素 → 补页/改 role/title；
   备注相似度高 → 改写 notes；溢出/字号 → 删字或拆页（不要低于 `min_body_pt`）。
@@ -167,7 +181,8 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 | `inspect_inputs.py` | 读契约/约束/模板/论文文本 | 找不到论文或模板 → `status=partial` 并写入 warnings；PDF 提取失败 → 尝试 tex/txt，仍无则如实报告 |
 | `analyze_paper.py` | 抽章节/题注/数值/语义句 | 标题或章节识别差 → 在 spec 手动修正并在 uncertainty 记明 |
 | `extract_figures.py` | 按页序题注对齐抽图 | 缺图/矢量图/扫描件 → 页面保留文字引用，不伪造图片 |
-| `draft_spec.py` | 生成 spec 草稿 | 页数超限自动裁剪并记 warning；数值缺失进备查页 |
+| `draft_spec.py` | 生成 spec 草稿（含原生表格页 / 双图合并） | 页数超限自动裁剪并记 warning；数值缺失进备查页或 `data_table` |
+| `polish_spec.py` | 备稿清理（不改事实） | 改写前后均会运行；只做去重/去省略号/限定语/表格行列裁剪 |
 | `build_deck.py` | 模板上生成 pptx + notes | 版式名不存在 → 回退 `Title and Content` 并记 warning；正文溢出 → 降字号到下限并告警 |
 | `render_preview.py` | PDF/PNG 预览与 render_log | 无 Office/LibreOffice → 内置兜底 PDF，`render_log.status=partial` |
 | `check_deck.py` | 20 项自检 | 任何 critical 未过 → 不宣称 success；按证据修正后重跑 |
@@ -181,7 +196,9 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 |-|-|
 | PDF 加密/无法抽取文本 | 尝试 `pdftotext` 备用参数与其他库；仍失败则 `status=partial`，只输出可读部分并写 uncertainty |
 | 扫描件/图片型 PDF（无文字层） | 记录 `ocr_needed`，不编造正文；提示需 OCR 工具，按已得内容交付 partial |
-| 图表在 PDF 中缺失/为矢量图 | `extract_figures.py` 记录缺图；页面保留 `Fig. N` 文字引用并注明"原图未随 PDF 提供可抽取位图" |
+| 图表是矢量图/无嵌入位图 | 先 `pdfimages`；不足时按 `pdftotext -bbox` 定位题注行并 `pdftoppm` 裁切图区（`method=page_crop_bbox`，实测可抽）；仍失败才保留文字引用 |
+| 输入没有模板 pptx | 用内置空白 16:9 模板兜底（`assets/default_template.json`），warnings 写明"非组织方模板" |
+| 模板主题字体在渲染机缺失 | Linux 下 `fc-list` 找可用中文字体替换正文 run 字体并记录 `font_fallback`；主题 part 不改 |
 | 图表编号与文件名不一致 | 一律以 PDF 题注页序为准（`pdfimages` 对齐），不按素材文件名猜 |
 | 模板缺版式/占位符不足 | 回退 `Title and Content`/`Title Slide`，不新建母版；写 `build_report.warnings` |
 | 长标题/正文溢出 | 标题自动 30→28→26pt 可两行；正文 20→16pt 自适应，仍溢出则提醒 Agent 删字或拆页，不静默溢出 |
@@ -241,6 +258,12 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 **决策依据记录**：每次改动写进 `report/阶段报告-Q8.md` 的"决策记录"表（改了什么/为什么/哪条评语触发/前后对比）；
 运行时 `result.changes` 与 `verification.json` 是当次证据。**不要为了本地分去改评测器或写死判据。**
 
+## 8b. 平台侧反馈迭代（首轮 75/100 后，v4）
+- 平台评语："Received and graded in full. Solid — refine for a more complete and rigorous solution."（无分项明细）。
+- v4 主假设：补齐"更完整/更严谨"的可见交付面——原生表格页、双图并以并排/上下排布、矢量图页区裁切、缺模板/字体兜底、
+  通用自检（去掉写死化学论文关键词的旧判据）、可复现的最小示例与失败处置；并把 Step 4 改写写成硬性两步流程。
+- 迭代记录与改动→得分对应见 `report/阶段报告-Q8.md` 与 `references/rubric_alignment.md`。
+
 ## 9. 参考文件
 
 - `references/usage.md`：完整使用说明（适用/依赖/输入输出/复跑/最小示例/边界/维护）
@@ -249,5 +272,6 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 - `references/evidence_rules.md`：证据定位、图表编号、数值/单位、示意图规则
 - `references/failure_modes.md`：异常场景处置与诊断命令
 - `references/rubric_alignment.md`：与评分维度（40/25/15/10/10+5）的对应、验证方法与迭代记录模板
+- `references/quickstart_example.md`：最小调用示例（虚拟数据，标明"示例"）
 - `assets/deck_config.json`：可调阈值；`assets/slide_patterns.json`：角色文案与标题词表
 - `assets/evidence_schema.json`：spec 结构示意；`assets/example_spec.json`：最小示例（示意）

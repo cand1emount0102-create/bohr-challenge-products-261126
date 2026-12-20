@@ -2,16 +2,33 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Q8 deck_spec.json 最小结构（示意，非平台官方 schema）",
   "type": "object",
-  "required": ["meta", "slides"],
+  "required": [
+    "meta",
+    "slides"
+  ],
   "properties": {
     "meta": {
       "type": "object",
       "properties": {
-        "case_id": {"type": "string"},
-        "language": {"type": "string"},
-        "title": {"type": "string"},
-        "paper": {"type": "string"},
-        "template": {"type": "string"}
+        "case_id": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "paper": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        },
+        "polish": {
+          "type": "object",
+          "description": "polish_spec.py 写入的清理报告（示意）"
+        }
       }
     },
     "slides": {
@@ -19,27 +36,106 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["title", "notes", "claim", "evidence"],
+        "required": [
+          "title",
+          "notes",
+          "claim",
+          "evidence"
+        ],
         "properties": {
-          "slide": {"type": "integer", "description": "1-based 页序（缺省按数组顺序）"},
-          "role": {"type": "string", "description": "title/background/methods/schematic/results_*/data_summary/limitations/conclusion"},
-          "layout": {"type": "string", "description": "模板版式名（默认 Title and Content / Title Slide）"},
-          "title": {"type": "string"},
-          "subtitle": {"type": "string", "description": "仅封面页"},
-          "bullets": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
-          "notes": {"type": "string", "description": "讲解备注：过渡/强调点/补充证据，禁止复述页面文字"},
-          "claim": {"type": "string", "description": "本页一句话主张（写入 slide_plan）"},
-          "evidence": {"type": "string", "description": "论文定位，如 'Fig. 1, Section 3.1, p.2'"},
-          "refs": {"type": "array", "items": {"type": "string"}},
+          "slide": {
+            "type": "integer",
+            "description": "1-based 页序（缺省按数组顺序）"
+          },
+          "role": {
+            "type": "string",
+            "description": "title/background/methods/schematic/results_*/data_table/data_summary/limitations/conclusion"
+          },
+          "layout": {
+            "type": "string",
+            "description": "模板版式名（默认 Title and Content / Title Slide）"
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "仅封面页"
+          },
+          "bullets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6
+          },
+          "notes": {
+            "type": "string",
+            "description": "讲解备注：过渡/强调点/补充证据，禁止复述页面文字"
+          },
+          "claim": {
+            "type": "string",
+            "description": "本页一句话主张（写入 slide_plan）"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "论文定位，如 'Fig. 1, Section 3.1, p.2'"
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "figures": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["ref", "path"],
+              "required": [
+                "ref",
+                "path"
+              ],
               "properties": {
-                "ref": {"type": "string"},
-                "path": {"type": "string"},
-                "caption": {"type": "string"}
+                "ref": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "caption": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "table": {
+            "type": "object",
+            "description": "论文表格：build_deck 渲染为原生可编辑 PPT 表格（列/行取自论文原文）",
+            "required": [
+              "columns",
+              "rows"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "caption": {
+                "type": "string"
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }

@@ -50,8 +50,9 @@ USAGE_TEMPLATE = """# Q8 运行说明（论文转学术 PPT）
 1. `inspect_inputs.py`：读 `case.json` 的 `output_contract` 与输入约束，提取模板事实与论文逐页文本
 2. `analyze_paper.py`：抽章节/图题注/表题注/数值事实/研究问题/局限/结论
 3. `extract_figures.py`：按 PDF 页序与题注对齐插图编号（不按文件名猜）
-4. `draft_spec.py`：生成 `deck_spec.json` 草稿（Agent 必须审阅改写要点与讲稿，保持数字/单位/图表编号/定位不变）
-5. `build_deck.py`：在模板包上生成可编辑 pptx（继承母版/版式/主题，写 notesSlide，图片等比）
+4. `draft_spec.py`：生成 `deck_spec.json` 草稿（含原生表格页；Agent 必须审阅改写要点与讲稿，保持数字/单位/图表编号/定位不变）
+4b. `polish_spec.py`：保守清理（去截断省略号/悬空词/去重/示意图限定语/表格行列裁剪，不改事实与定位）
+5. `build_deck.py`：在模板包上生成可编辑 pptx（继承母版/版式/主题，写 notesSlide，图片等比，原生表格）
 6. `render_preview.py`：导出真实 PDF/PNG 预览并记录 render_log
 7. `check_deck.py`：逐项自检（页数/字号/越界/备注分离/关键数值/图表引用/证据定位）
 8. `finalize_result.py`：按 `output_contract` 动态对齐 `result.json`，并打包本说明与复跑脚本
@@ -83,7 +84,9 @@ python scripts/finalize_result.py --work work --outdir output
 - 版面观感（配色美观、动画）不在本 Skill 范围；模板主题/母版不做覆盖
 
 ## 异常处理
-- 缺图/扫描件/位图为矢量：`extract_figures.py` 记录缺图，页面只保留文字引用，不伪造图片
+- 缺图/位图为矢量：`extract_figures.py` 先按 `pdftotext -bbox` 题注行坐标 + `pdftoppm` 裁切图区；仍失败才保留文字引用
+- 扫描件：`pdftoppm+tesseract` OCR 前 12 页兜底，误差写入 uncertainty
+- 无模板：内置空白 16:9 模板兜底（warnings 写明非组织方模板）
 - 模板缺版式/占位符不足：回退到 `Title and Content` 并在 build_report.warnings 记录
 - 标题过长/正文溢出/页数超限：自动降字号（不低于正文 {min_body}pt）、裁剪页序或合并备查页，并写入自检
 - 字体缺失/字体替换：拉丁用模板主题字体、中文用 Microsoft YaHei；渲染后由查看器回退并记录在 render_log
@@ -248,8 +251,9 @@ def main():
     changes = [
         {"what": f"在模板上生成 {len(slides)} 页可编辑 deck（移除模板 {tpl.get('sample_slides', 0)} 张样例页）",
          "why": "交付符合模板页脚/版式/主题/尺寸的源文件"},
-        {"what": "按论文原文抽取页级主张、数值与图表定位，写入 slide_plan 与 evidence_map",
-         "why": "保证页页可回溯、数字不失真"},
+        {"what": "按论文原文抽取页级主张、数值与图表定位，写入 slide_plan 与 evidence_map"
+                 + ("；论文表格以原生可编辑表格呈现" if any(isinstance(s.get('table'), dict) for s in slides) else ""),
+         "why": "保证页页可回溯、数字不失真；大表格页内可读而非长篇罗列"},
         {"what": f"抽取并嵌入 {sum(1 for s in slides if s.get('figures'))} 张论文插图（按 PDF 页序对齐编号）",
          "why": "避免按文件名映射导致的图表张冠李戴"},
         {"what": "逐页写讲解备注（notesSlide），并校验与页面文字的 Jaccard 相似度",
@@ -278,7 +282,7 @@ def main():
         "changes": changes,
         "artifacts": [{"path": deck_name, "type": "pptx"}] + [{"path": p, "type": p.rsplit(".", 1)[-1]} for p in previews],
         "generation_meta": {
-            "skill_version": "q8-paper-to-deck-v1",
+            "skill_version": "q8-paper-to-deck-v4",
             "paper": inp.get("paper", ""),
             "paper_extract_backend": inp.get("paper_extract", {}).get("backend", ""),
             "figure_mapping": fmap.get("method", ""),
@@ -378,7 +382,7 @@ def write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc):
         duration=const.get("duration_minutes"),
         limit=const.get("slide_limit"),
         min_body=const.get("min_body_pt") or 16,
-        version="q8-paper-to-deck-v1",
+        version="q8-paper-to-deck-v4",
         slides=len(spec.get("slides") or []),
         backend=rlog.get("backend", "none"),
         passed=ver.get("passed", 0), total=ver.get("total", 0),

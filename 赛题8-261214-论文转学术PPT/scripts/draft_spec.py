@@ -245,7 +245,7 @@ def main():
         if str(n["value"]) not in key_values:
             key_values.append(str(n["value"]))
 
-    def add(role, title, bullets, notes, claim, evidence, figures=None, subtitle=None, layout=None):
+    def add(role, title, bullets, notes, claim, evidence, figures=None, subtitle=None, layout=None, table=None):
         sl = {"slide": len(slides) + 1, "role": role, "title": clean(title),
               "bullets": [b for b in bullets if b], "notes": "", "claim": clean(claim) or clean(title),
               "evidence": evidence}
@@ -255,11 +255,13 @@ def main():
             sl["layout"] = layout
         if figures:
             sl["figures"] = figures
+        if table:
+            sl["table"] = table
         txt = sl["title"] + " " + " ".join(sl["bullets"])
         sl["notes"] = notes or build_notes(pat, role, txt)
         if figures and any(f.get("type") == "schematic" for f in figures):
             if "示意" not in txt and "schematic" not in txt.lower():
-                sl["bullets"].append("说明：本页为示意图（not to scale），不是实验数据")
+                sl["bullets"].append("示意图（schematic，非实验数据，不按比例）")
         slides.append(sl)
 
     # ---------- 1 封面 ----------
@@ -413,10 +415,43 @@ def main():
             con_bullets, "", "性能—结构—机理闭环结论",
             f"Section {con_sec['number'] if con_sec else 5} Conclusion, p.{con_sec['page'] if con_sec else 1}")
 
+    # ---------- 7.5 论文表格（原生 PPT 表格，页内可读、可核验） ----------
+    tblocks = [b for b in (ana.get("table_blocks") or []) if b.get("columns") and b.get("rows")]
+    if tblocks:
+        def _tscore(b):
+            nums = sum(1 for r in b["rows"] for c in r if re.search(r"\d", str(c)))
+            return (nums, len(b.get("columns") or []), -int(b.get("page") or 99))
+        tb = max(tblocks, key=_tscore)
+        ncol_max = int(cfg.get("max_table_cols", 5))
+        nrow_max = int(cfg.get("max_table_rows", 8))
+        cols = [clean(c) for c in (tb.get("columns") or [])[:ncol_max]]
+        trows = []
+        for r in (tb.get("rows") or [])[:nrow_max]:
+            cells = [clean(c) for c in r]
+            if len(cells) < len(cols):
+                cells += [""] * (len(cols) - len(cells))
+            trows.append(cells[:len(cols)])
+        if cols and trows:
+            tcap = clean(tb.get("caption", ""))
+            ttitle = f"{tb['ref']}｜{translate_title(tcap[:72] or '论文数据表', glossary)}"
+            add("data_table", ttitle[: int(cfg.get("max_title_chars", 112))], [], "",
+                f"{tb['ref']} 原始数据汇总（论文表格）",
+                f"{tb['ref']}, p.{tb.get('page', 1)}",
+                table={"ref": tb["ref"], "caption": tcap, "columns": cols, "rows": trows})
+
     # ---------- 8 关键数据备查（补缺） ----------
+    def table_text(tbl):
+        if not isinstance(tbl, dict):
+            return ""
+        cells = list(tbl.get("columns") or [])
+        for r in tbl.get("rows") or []:
+            cells.extend(r)
+        return " ".join(str(c) for c in cells)
+
     def deck_text():
         return "\n".join(s["title"] + " " + " ".join(s.get("bullets", [])) + " " +
-                         (s.get("subtitle", "") or "") for s in slides)
+                         (s.get("subtitle", "") or "") + " " + table_text(s.get("table"))
+                         for s in slides)
 
     missing_vals = [v for v in key_values if not pptx_lite.number_present(deck_text(), v)]
     if missing_vals:
@@ -472,12 +507,16 @@ def main():
         notes_cut = []
         while len(slides) > limit and changed:
             changed = False
-            for role in ("data_summary", "schematic"):
+            for role in ("data_summary", "schematic", "data_table"):
                 for i, s in enumerate(slides):
                     if s.get("role") == role:
-                        # 把备查页的关键数值并入结论页，避免丢数字
-                        if role == "data_summary":
-                            nums = sorted(set(re.findall(r"\d+(?:\.\d+)?%?", " ".join(s.get("bullets", [])))))
+                        # 把备查页/数据表的关键数值并入结论页，避免丢数字
+                        if role in ("data_summary", "data_table"):
+                            txt_cells = " ".join(s.get("bullets", []))
+                            tbl = s.get("table") or {}
+                            for r in (tbl.get("rows") or []):
+                                txt_cells += " " + " ".join(r)
+                            nums = sorted(set(re.findall(r"\d+(?:\.\d+)?%?", txt_cells)))
                             for cs in slides:
                                 if cs.get("role") == "conclusion":
                                     add_n = "补充数据：" + "、".join(nums)
@@ -496,6 +535,18 @@ def main():
                     a, b = ridx[-2], ridx[-1]
                     slides[a]["bullets"] = (slides[a]["bullets"] + slides[b]["bullets"])[: max_b + 1]
                     slides[a]["evidence"] = slides[a]["evidence"] + "; " + slides[b]["evidence"]
+                    # 合并两页的证据图（最多 2 张，构建器支持并排/上下双图）
+                    figs_a = list(slides[a].get("figures") or [])
+                    figs_b = list(slides[b].get("figures") or [])
+                    merged_figs = []
+                    seen_ref = set()
+                    for fg in figs_a + figs_b:
+                        if fg.get("ref") and fg["ref"] in seen_ref:
+                            continue
+                        seen_ref.add(fg.get("ref"))
+                        merged_figs.append(fg)
+                    if merged_figs:
+                        slides[a]["figures"] = merged_figs[:2]
                     slides.pop(b)
                     changed = True
         if notes_cut:
@@ -520,7 +571,7 @@ def main():
             "title": ana.get("title", ""),
             "paper": inp.get("paper", ""),
             "template": inp.get("template", ""),
-            "draft": "auto-draft-v1（Agent 可在保持数字/引用/定位不变的前提下改写要点与备注）",
+            "draft": "auto-draft-v4（Agent 可在保持数字/引用/定位不变的前提下改写要点与备注）",
             "warnings": warnings + (ana.get("warnings") or []),
         },
         "slides": slides,
