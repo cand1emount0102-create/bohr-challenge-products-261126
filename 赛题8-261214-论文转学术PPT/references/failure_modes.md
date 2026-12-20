@@ -9,7 +9,7 @@
 | 题注与位图数不一致 | `figures_map.warnings` 有"不一致" | 采用 `pdfimages-order` 结果并在 uncertainty 标注"编号按顺序配对，已人工核对题注"；不确定则只留文字引用 |
 | 图表编号与文件名错位 | 图页图文不符 | 以 PDF 页序/题注为准；不按 `figN_*.png` 猜；核对 `figures_map.json` 的 `page` 与 `caption` |
 | 模板无所需版式 | `build_report.warnings` 提示回退 | 回退 `Title and Content`/`Title Slide`，不改母版；如无标题占位符版式，仍优先用带 `title` 占位符的版式 |
-| 模板缺 notesMaster | 模板包无 `ppt/notesMasters` | `build_deck.py` 复制内置 `assets/notes_master.xml` 并建独立 `theme2.xml`（否则 PowerPoint 会报修复） |
+| 模板缺 notesMaster | 模板包无 `ppt/notesMasters` | `build_deck.py` 复制内置 `assets/notes_master.json`（内含 notesMaster XML 字符串） 并建独立 `theme2.xml`（否则 PowerPoint 会报修复） |
 | 标题过长 | `check_deck.font_title` / 预览标题挤占正文 | 标题自动 30→28→26pt（允许 2 行）；仍长则精简标题（保 `Fig. N` 与关键词） |
 | 正文溢出 | `build_report.warnings` 有"可能溢出" | 删字/拆页/减条数；字号最低 `min_body_pt`（默认 16pt），不静默缩到更小 |
 | 页数超限 | `check_deck.slide_count` 失败 | 先删 `data_summary`（数值并入结论页）→ 删 `schematic` → 合并相邻结果页；记录在 draft warnings |

@@ -196,7 +196,7 @@ def main():
     template = a.template or (spec.get("meta") or {}).get("template") or ""
     if not template or not os.path.isfile(template):
         sys.exit(f"模板不存在: {template}")
-    notes_master_src = a.notes_master or os.path.join(HERE, "..", "assets", "notes_master.xml")
+    notes_master_src = a.notes_master or os.path.join(HERE, "..", "assets", "notes_master.json")
     out = os.path.abspath(a.out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
 
@@ -329,7 +329,11 @@ def main():
     notes_master_part = ""
     if not has_notes_master:
         if os.path.isfile(notes_master_src):
-            nm_xml = open(notes_master_src, encoding="utf-8").read()
+            nm_raw = open(notes_master_src, encoding="utf-8").read()
+            if notes_master_src.lower().endswith(".json"):
+                nm_xml = (json.loads(nm_raw) or {}).get("notes_master_xml") or ""
+            else:
+                nm_xml = nm_raw
             notes_master_part = "ppt/notesMasters/notesMaster1.xml"
             parts[notes_master_part] = nm_xml.encode("utf-8")
             # 找一个 theme part（presentation rels 里 type=theme）
