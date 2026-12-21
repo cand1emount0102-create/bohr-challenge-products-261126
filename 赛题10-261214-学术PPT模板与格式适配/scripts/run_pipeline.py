@@ -32,7 +32,7 @@ def _wjson(path, obj):
     json.dump(obj, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 
-BUNDLE_ITEMS = ("SKILL.md", "GITHUB_URL.txt", "references", "assets", "scripts")
+BUNDLE_ITEMS = ("SKILL.md", "GITHUB_URL.txt", "references", "assets", "scripts", "run.sh")
 
 
 def bundle_skill_materials(out_dir: str, skill_dir: str) -> list:
@@ -204,7 +204,8 @@ def run(case_path: str, input_dir: str, out_dir: str, work_dir: str, outline_pat
                             "reason": f"未找到可用渲染器: {rlog.get('tried')}",
                             "action": "仅交付可编辑 pptx；未生成预览，不伪造 PDF/PNG"})
 
-    audit_res = ad.audit(deck_path, paths["template"], min_body, min_title, slide_limit)
+    audit_res = ad.audit(deck_path, paths["template"], min_body, min_title, slide_limit,
+                         expect_figures=any(bool(s.get("figure")) for s in outline.get("slides", [])))
 
     # ---- Step 5 组装 values
     slides = outline.get("slides", [])
@@ -282,6 +283,8 @@ def run(case_path: str, input_dir: str, out_dir: str, work_dir: str, outline_pat
          "why": "提供与 pptx 同源的真实预览（不可用时如实留空）"},
         {"what": "标题与要点按容器宽高估算换行（fit_text_lines/fit_bullets），超限只裁剪文本不缩字号",
          "why": "防止文本框溢出页面或压到页脚，同时守住正文≥min_body_pt 的字号下限"},
+        {"what": f"版心矩形按模板页面 {build_rep.get('params', {}).get('slide_in')} 英寸等比计算（支持 4:3 / 16:9，中文版式名），语言={cons.get('language')}",
+         "why": "不同比例模板与中/英案例下标题、正文、图表框均不越界，标题与讲稿语言跟随 constraints.language"},
     ]
     for fit in (build_rep.get("fit_adjusted") or []):
         changes.append({"what": fit, "why": "容器估算超限：保留前文、截断/丢弃末尾要点，字号不变"})
