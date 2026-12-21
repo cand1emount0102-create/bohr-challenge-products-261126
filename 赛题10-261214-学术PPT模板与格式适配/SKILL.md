@@ -32,14 +32,28 @@ description: 学术 PPT 模板与格式适配：把论文/研究材料真正套�
 ## 硬规则
 
 - **H1 先读契约**：任何阈值（`slide_limit`、`min_body_pt`、`min_title_pt`、`footer_text`、`language`）从 `/input/case.json` 读，读不到才用 `assets/template_rules.json` 的默认值。
-- **H2 模板是只读事实**：先解析模板的版式清单、占位符结构、主题字体/配色、母版页脚、页面尺寸；构建时复制模板包，只删样例页与重建 slide/notesSlide，不改母版与主题。
+- **H2 模板是只读事实**：先解析模板的版式清单、占位符结构、主题字体/配色、母版页脚、**页面尺寸（宽高）**；构建时复制模板包，只删样例页与重建 slide/notesSlide，不改母版与主题。**版心矩形按模板页面宽高的固定比例计算（4:3、16:9 均不越界）**，不写死某一比例的绝对英寸。
 - **H3 占位符优先**：标题/正文写入版式 `<p:ph>`（标题用 `title`/`ctrTitle`，正文用 `body`）；只有版式确实没有对应占位符时才降级为文本框，并把偏差写进 `template_audit`。
 - **H4 字号下限**：正文 ≥ `min_body_pt`（默认实测 18pt），标题 ≥ `min_title_pt`（28pt，封面 36pt）；整册正文净字号档 ≤2 档。**溢出时压缩要点或拆页，不靠缩字号硬塞**。
 - **H5 图表等比**：图片按原宽高比装入容器（contain），偏差 ≤12%；题注含 schematic/illustration 的图必须标注为示意，不当实验数据解读。
-- **H6 证据逐页可回查**：每页 `slide_plan` 有 role/claim，`evidence_map` 有定位（Fig./Table/Section/页码 + 原文短句），数值只照录原文/原表，不编造；备注另起讲解，不复述页面文字（Jaccard < 0.62）。
+- **H6 证据逐页可回查**：每页 `slide_plan` 有 role/claim，`evidence_map` 有定位（Fig./Table/Section/页码 + 原文短句），数值只照录原文/原表，不编造；备注另起讲解，不复述页面文字（Jaccard < 0.62）。**页面标题、示意图说明与讲稿语言跟随 `constraints.language`（zh → 中文，en → 英文）**。
 - **H7 预览必须真实**：pptx → PDF → PNG 由真实渲染器（PowerPoint COM 或 LibreOffice）生成；渲染不可用时 `render_log.tool_missing=true`、`status=partial`，**不伪造 PDF/PNG**。
 
 ## 标准流程（5 步，一条命令跑通）
+
+**快速开始（平台容器，复制即用）**：
+
+```bash
+bash /skills/weekly-skill/run.sh          # 默认 /input/case.json /input /app/output /app/work
+# 若 Skill 安装在别处，把上面的 /skills/weekly-skill 换成实际目录；等价命令：
+python /skills/weekly-skill/scripts/run_pipeline.py \
+    --case /input/case.json --input /input --out /app/output --work /app/work \
+    --skill-dir /skills/weekly-skill
+```
+
+- 只用 Python 3.10+ 标准库（无需 pip 安装）；可选 `pdftotext` / `pdftoppm` / `soffice` 或 PowerPoint 用于取名与预览。
+- 先 `python --version` 确认 ≥3.10；输入路径不存在时看 `/input` 下实际文件名，用 `--template/--paper/--figures-dir` 显式指定即可。
+- 跑完先看 `/app/output/result.json` 的 `status` 与 `verification.all_pass`；`status=partial` 时读 `uncertainty` 了解降级原因，不要伪造预览或补造数据。
 
 ```bash
 python scripts/run_pipeline.py --case /input/case.json --input /input \
@@ -69,12 +83,13 @@ python scripts/run_pipeline.py --case /input/case.json --input /input \
 | `audit_deck.py` | 独立审计：母版页脚、版式继承、主题字体/色、占位符、字号、越界、图片等比、备注分离、标题位置一致 |
 | `contract_adapter.py` | 读契约（递归/JSON 块），按语义槽位填值，缺失/默认值如实标注，输出 `result.json` |
 | `run_pipeline.py` | 端到端编排 + 失败降级 + 复制 Skill 文本材料进产物目录（自包含复核包） |
+| `run.sh` | 一键入口：自动定位 Skill 根目录，默认 `/input` → `/app/output`，可用 `Q10_CASE/Q10_INPUT/Q10_OUT/Q10_WORK` 覆盖 |
 
 ## 关键决策依据（为后续迭代保留的可调点）
 
-1. **版式选择**：按占位符结构选，不按版式名硬编码——封面优先同时含 `ctrTitle/title` + `subTitle` 的版式；内容页优先 `title` + 单 `body/obj` 的版式（如 `Title and Content`）。
+1. **版式选择**：按占位符结构选，不按版式名硬编码——封面优先含 `ctrTitle` + `subTitle`；内容页优先 `title` + 单 `body/obj`；对 `vertical / 竖排 / 垂直` 版式扣分，对 `Title and Content / 标题和内容` 加分（4:3、中文版式名、竖排版式混排也能选对）。
 2. **字号阶梯**：封面标题 36pt / 内容标题 28pt / 正文 18pt（≥ 契约下限 16pt），只保留两级正文档；阈值集中在 `assets/template_rules.json` 与 `constraints`，可单点修改。
-3. **图表适配**：右侧固定容器 `(6.78, 1.62, 5.89, 3.75)` 英寸，左侧正文宽 5.85 英寸；按原图宽高比 contain，不裁切不拉伸。
+3. **图表适配**：版心按页面宽高比例计算——16:9 时右侧图框 `(0.505W, 0.21H, 0.44W, 0.50H)`、左侧正文宽 `0.44W`；4:3 时同样按比例缩放，不越界。按原图宽高比 contain，不裁切不拉伸；素材按题注语义匹配，语义无命中时退回 `fig{N}/figure_N` 命名或顺序匹配。
 4. **内容可改写但不失真**：`work/outline.json` 是唯一内容入口；默认要点为原文/原表句子摘录（保留数值与单位），Agent 可改写措辞后只重跑第 4–5 步。
 5. **偏差与不确定透明**：`template_audit` 记录逐页 `per_slide_deviations`、`summary`；`uncertainty` 记录渲染缺失、示意图、起始 deck 未迁移等真实边界；`status` 按实际降级为 `partial`。
 
@@ -88,6 +103,10 @@ python scripts/run_pipeline.py --case /input/case.json --input /input \
 | 字体缺失 | `render_log.fonts.found` 少于 requested | 回退到模板主题字体 Calibri/Microsoft YaHei 并写入 `render_log`，不改变主题 |
 | 导出失败 / 渲染器不可用 | soffice 与 PowerPoint COM 均失败 | 保留 `deck.pptx`，`render_log.backend=none`、`tool_missing=true`，不伪造 PDF/PNG |
 | 论文文本抽取失败 | 所有 PDF 工具回退后仍为空 | `status=partial`，仅交付模板骨架与空白结构，提示提供 `paper.txt` |
+| 模板为 4:3 / 中文版式名 / 含竖排版式 | 读 `slide_width/height` 与版式名 | 版心按宽高比例计算；竖排版式被扣分不选中；记录 `build_report.params.slide_in/box_in` |
+| 英文论文 / `language=en` | 读 `constraints.language` | 固定页标题、图表短标签、示意图说明与讲稿切换英文；正文仍照录原文 |
+| 契约字段名变化 / 新增未知字段 | 读 `output_contract` 原文 | 先按别名与语义槽匹配，再做语义词根兜底（deck/notes/evidence/audit…）；仍缺才按类型留空并标 partial |
+| 论文无图无表（纯文字） | 大纲无 figure 页 | 审计对图片项记 n/a 而非失败；从摘要/结果句兜底生成"主要发现"页 |
 
 ## 自检与复跑
 
@@ -108,7 +127,7 @@ python scripts/run_pipeline.py --case input/case.json --input input \
 
 ## 版本与维护
 
-- 版本：v3.0（2026-12-20）。v1 模板继承与占位符正文；v2 精简图表页标题 + 规则资产 + 产物自包含打包；v3 增强通用性：题注分隔符兼容 `:` `.` `|`、未编号章节与缺方法/缺结果节兜底、标题/要点容器估算防溢出（只裁文本不缩字号）、LibreOffice 独立配置目录重试。
+- 版本：v4.0（2026-12-21）。v1 模板继承与占位符正文；v2 精简图表页标题 + 规则资产 + 产物自包含打包；v3 题注分隔符/兜底抽取/容器估算防溢出/soffice 独立 profile；**v4 平台首轮 72/100 后的第一次修改：① 版心改为按模板页面宽高比例计算（支持 4:3 与 16:9），竖排版式（vertical/竖排/垂直）扣分；② 增加 `constraints.language=en` 全链路英文标题/标签/讲稿；③ 图表素材语义未命中时按图号命名或顺序兜底；④ 审计对无图论文的图片项记 n/a；⑤ 契约适配器增加语义词根模糊槽映射；⑥ 新增 `run.sh` 一键入口与绝对路径快速开始**。
 - 维护：改版式选择/字号/图表框 → 先改 `assets/template_rules.json` 或对应脚本常量，再重跑流水线并用 `audit_deck.py` 核对；每次修改在 `changes`/版本记录里写明"改了什么、为什么"。
 - 依赖：Python 3.10+ 标准库；可选命令行 `pdftotext`、`pdftoppm`、LibreOffice 或 Windows PowerPoint（用于真实预览）。
 - 详细使用说明与参数见 `references/usage.md`。

@@ -1,6 +1,6 @@
 # 使用说明 · 学术 PPT 模板与格式适配（academic-ppt-template-adapt）
 
-版本：v3.0（2026-12-20）　适用 Skill：`SKILL.md`（本目录 `../SKILL.md`）
+版本：v4.0（2026-12-21）　适用 Skill：`SKILL.md`（本目录 `../SKILL.md`）
 
 ## 1. 适用场景
 
@@ -31,9 +31,16 @@
 ## 4. 调用方式与目录
 
 ```bash
-python scripts/run_pipeline.py --case /input/case.json --input /input \
-    --out /app/output --work /app/work
+# 平台容器一键入口（推荐）：自动定位 Skill 根目录，默认 /input -> /app/output
+bash /skills/weekly-skill/run.sh
+# 或显式指定（Skill 安装在别处时把路径换成实际目录）：
+python /skills/weekly-skill/scripts/run_pipeline.py \
+    --case /input/case.json --input /input --out /app/output --work /app/work \
+    --skill-dir /skills/weekly-skill
 ```
+
+- 环境变量覆盖：`Q10_CASE` / `Q10_INPUT` / `Q10_OUT` / `Q10_WORK`；其余参数（`--outline/--template/--paper/--figures-dir`）原样透传给 `run_pipeline.py`。
+- 仅依赖 Python 3.10+ 标准库；`python --version` 先确认版本。
 
 可选参数：`--outline work/outline.json`（使用改写后的大纲）、`--template`/`--paper`/`--figures-dir`（覆盖自动发现）、`--skill-dir`（默认 `scripts` 的上级目录，用于把说明/规则/脚本复制进产物目录）。
 
@@ -56,9 +63,10 @@ python scripts/run_pipeline.py --case /input/case.json --input /input \
 
 ## 5. 关键方法与参数
 
-- **版式选择**：按占位符结构（`ctrTitle+subTitle` → 封面版式；`title+body` → 内容版式），不硬编码版式名。
+- **版式选择**：按占位符结构（`ctrTitle+subTitle` → 封面版式；`title+body` → 内容版式），不硬编码版式名；`vertical/竖排/垂直` 版式扣分，`Title and Content/标题和内容` 加分。
 - **字号阶梯**：封面标题 36pt、内容标题 28pt、正文 18pt（不低于契约 `min_body_pt`）；正文净字号档 ≤2 档。
-- **图表适配**：固定右侧容器 `(6.78, 1.62, 5.89, 3.75)` 英寸，contain 等比缩放，偏差 ≤12%；媒体文件 ≥1KB 且可读宽高。
+- **版心与图表适配**：版心按模板页面宽高比例计算（封面/标题/正文/图框均为 `W,H` 的比例，4:3 与 16:9 均不越界）；图片 contain 等比缩放，偏差 ≤12%；媒体文件 ≥1KB 且可读宽高；素材按题注语义匹配，未命中退回 `fig{N}` 命名或顺序。
+- **语言适配**：`constraints.language` 为 `en*` 时，固定页标题、图表短标签、示意图说明、讲稿备注切英文；`zh*` 用中文；正文证据始终照录原文。
 - **批量一致性**：母版页脚继承、标题位置一致率 ≥99%、整册同一套字号/颜色/字体（Calibri + Microsoft YaHei）。
 - **备注分离**：逐页备注另起讲解，与页面文字 Jaccard < 0.62；逐页 ≥8 字。
 - **规则资产**：`assets/template_rules.json`（阈值/版式优先级/图表策略/异常策略）与 `assets/outline_schema.json`（大纲结构），可单点修改后复跑。
@@ -117,3 +125,4 @@ python scripts/run_pipeline.py --case input/case.json --input input \
   - v1.0：模板解析、论文抽取、大纲、占位符建 deck、PowerPoint COM 渲染、独立审计、契约适配。
   - v2.0：图表页标题改为短标签（防标题框截断）、新增 `assets/` 规则与大纲 schema、产物目录打包 Skill 材料（自包含复核）、预览绝对路径修复。
   - v3.0：题注分隔符兼容 `:`/`.`/`|`，支持未编号章节与缺方法/缺结果节的兜底抽取；标题与要点按容器估算换行（只裁文本不缩字号）；LibreOffice 独立配置目录重试与绝对路径渲染。
+  - v4.0（2026-12-21，平台首轮 72/100 后第一次修改）：版心按页面宽高比例计算（4:3/16:9 通用）与竖排版式扣分；`language=en` 全链路英文标题/标签/讲稿；素材图号/顺序兜底；无图论文审计 n/a；契约字段语义词根模糊映射；`run.sh` 一键入口。
