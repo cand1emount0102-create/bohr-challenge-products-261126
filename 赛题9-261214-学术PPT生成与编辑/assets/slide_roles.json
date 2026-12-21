@@ -1,19 +1,19 @@
 {
   "roles": {
-    "title": {"plan_role": "封面", "keywords": ["标题", "封面"]},
-    "background": {"plan_role": "背景与问题", "keywords": ["背景", "问题"]},
-    "question": {"plan_role": "科学问题", "keywords": ["问题", "方法"]},
-    "methods": {"plan_role": "方法", "keywords": ["方法"]},
-    "schematic": {"plan_role": "方法-研究思路（示意）", "keywords": ["方法", "示意"]},
-    "results_structure": {"plan_role": "结果-结构", "keywords": ["结果", "机制"]},
-    "results_optical": {"plan_role": "结果-光学", "keywords": ["结果", "机制"]},
-    "results_performance": {"plan_role": "结果-性能", "keywords": ["结果"]},
-    "results_mechanism": {"plan_role": "结果-机理", "keywords": ["结果", "机制"]},
-    "results_stability": {"plan_role": "结果-稳定性", "keywords": ["结果"]},
-    "results_other": {"plan_role": "结果-其他", "keywords": ["结果"]},
-    "data_summary": {"plan_role": "结果-数据备查", "keywords": ["结果", "备查"]},
-    "limitations": {"plan_role": "局限", "keywords": ["局限"]},
-    "conclusion": {"plan_role": "结论", "keywords": ["结论"]}
+    "title": {"plan_role": "封面", "plan_role_en": "Title", "keywords": ["标题", "封面"]},
+    "background": {"plan_role": "背景与问题", "plan_role_en": "Background and gap", "keywords": ["背景", "问题"]},
+    "question": {"plan_role": "科学问题", "plan_role_en": "Research question", "keywords": ["问题", "方法"]},
+    "methods": {"plan_role": "方法", "plan_role_en": "Methods", "keywords": ["方法"]},
+    "schematic": {"plan_role": "方法-研究思路（示意）", "plan_role_en": "Methods - schematic overview", "keywords": ["方法", "示意"]},
+    "results_structure": {"plan_role": "结果-结构", "plan_role_en": "Results - structure", "keywords": ["结果", "机制"]},
+    "results_optical": {"plan_role": "结果-光学", "plan_role_en": "Results - response", "keywords": ["结果", "机制"]},
+    "results_performance": {"plan_role": "结果-性能", "plan_role_en": "Results - performance", "keywords": ["结果"]},
+    "results_mechanism": {"plan_role": "结果-机理", "plan_role_en": "Results - mechanism", "keywords": ["结果", "机制"]},
+    "results_stability": {"plan_role": "结果-稳定性", "plan_role_en": "Results - stability", "keywords": ["结果"]},
+    "results_other": {"plan_role": "结果-其他", "plan_role_en": "Results - key findings", "keywords": ["结果"]},
+    "data_summary": {"plan_role": "结果-数据备查", "plan_role_en": "Results - data reference", "keywords": ["结果", "备查"]},
+    "limitations": {"plan_role": "局限", "plan_role_en": "Limitations", "keywords": ["局限"]},
+    "conclusion": {"plan_role": "结论", "plan_role_en": "Conclusion", "keywords": ["结论"]}
   },
-  "note": "slide_plan.role 使用 plan_role（含叙事角色关键词，便于平台/人工逐页核对）；spec.role 保留机器角色名"
+  "note": "slide_plan.role 按案例语言选 plan_role（中文）或 plan_role_en（英文）；spec.role 保留机器角色名。两者都含叙事角色关键词，便于平台/人工逐页核对。"
 }

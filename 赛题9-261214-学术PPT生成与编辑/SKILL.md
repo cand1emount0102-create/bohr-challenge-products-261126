@@ -1,6 +1,6 @@
 ---
 name: q9-academic-deck-edit
-description: 学术 PPT 生成与迭代编辑（Q9）。给定论文 PDF/TeX/文本与学术汇报模板，抽取主线与页级证据，生成可编辑 .pptx、逐页讲稿备注、页级证据映射与渲染预览；并按受众/时长/页数约束做多轮内容编辑（压缩/扩写/换受众/换语言/图表插入/页序重排），保留版本记录、逐页 before/after diff、回退说明与可回退快照，最终交付符合 output_contract 的 result.json。适用于组会/答辩/会议汇报的论文转幻灯片与既有 deck 迭代修改任务。
+description: 学术 PPT 生成与迭代编辑（Q9）v2。给定论文 PDF/TeX/文本与学术汇报模板，抽取主线与页级证据，按约束语言（中文/英文）生成学科无关的通用学术叙事，产出可编辑 .pptx、逐页讲稿、页级证据映射、可见图注、渲染预览、页级金标准（slide_gold）、图表插入策略（chart_policy）与运行日志（run_log）；并按受众/时长/页数约束做多轮内容编辑（压缩/扩写/换受众/换语言/图表插入/页序重排），保留版本记录、逐页 before/after diff、回退说明与回退快照，最终交付符合 output_contract 的 result.json。流水线任一步失败不中止，仍产出诚实降级结果。
 ---
 
 # 学术 PPT 生成与编辑（Paper → Academic Deck → Edited v2）
@@ -40,7 +40,7 @@ description: 学术 PPT 生成与迭代编辑（Q9）。给定论文 PDF/TeX/文
 - **H1 契约先行**：Step 1 必读 `case.json` 的 `output_contract` 与约束（`slide_limit` / `duration_minutes` /
   `language` / `audience` / `min_body_pt` / `footer_text` / `required_elements`）。契约缺字段用通用字段并写 `uncertainty`。
 - **H2 一页一主张**：每页标题/`claim` 是一句可讲述的结论，不是"结果 1/结果 2"；主线按
-  **封面 → 背景与问题 → 方法 → 结果（结构/光学/性能/机理/稳定性）→ 局限 → 结论** 组织，不按论文章节顺序搬运段落。
+  **封面 → 背景与问题 → 方法 → 结果（按论文结果主题归类：结构/响应/性能/机理/稳定性等，学科无关）→ 局限 → 结论** 组织，不按论文章节顺序搬运段落。
 - **H3 数值不改写**：页面数字、单位、有效数字必须与论文原文一致；不换算、不四舍五入、不补造；
   页面不出现论文里没有的数字（年份/页数等元数据除外）。**编辑合并/压缩后数值不得丢失**（`edit_deck.py` 的 `invariants` 强制核对）。
 - **H4 图表引用不张冠李戴**：只引用论文真实存在的 `Fig. N` / `Table N`；编号以**论文 PDF 题注**为准
@@ -61,6 +61,17 @@ description: 学术 PPT 生成与迭代编辑（Q9）。给定论文 PDF/TeX/文
   ⑤ 写明回退命令与快照路径。**没有版本记录/逐页 diff/回退说明的编辑不算完成 Q9。**
 - **H12 可复跑、不编造**：脚本与配置随产物打包（`/app/output/scripts`、`/app/output/assets`、`usage_notes.md`、`reproduce.py`）；
   输出不含随机因素；不把本地复刻说成平台案例，不写令牌/密钥。
+- **H13 语言与学科无关**：案例可能是英文或中文、可能是任意学科（化学/材料/生物/物理/计算机/社科…）。
+  所有默认标题、要点兜底句、讲稿、图注前缀、章节/角色判据、主线关键词必须按 `constraints.language`
+  （`meta.language`）与结构角色生成，**不得写死某一学科的关键词或数值**；不确定时保留原文语言，
+  不出现中英混排（`draft_spec.py` 的 `T()/pick_lang`、`check_deck.py` 的通用 `_element_ok`、`slide_patterns.json` 的 `*_en` 字段）。
+- **H14 页级核对与时间分配**：`slide_plan` 每页给 `time_sec`（按角色权重在 `duration_minutes*60` 内分配）；
+  自检给出 `verification.per_slide` 逐页核对（标题占位符/最小字号/不溢出/备注/备注相似度/图片/证据引用），
+  交付物含 `slide_gold.json`（每页 claim/必须有数字/引用/来源定位/图嵌入/是否核对通过）与
+  `chart_policy.json`（每张图/表：原图引用 vs 可由表格重绘）、`run_log.json`（各步骤 rc/耗时/日志）。
+- **H15 渲染跨平台**：渲染顺序 LibreOffice → PowerPoint COM → 内置兜底 PDF；中文/东亚字体优先模板主题 ea，
+  缺失时按平台探测可用 CJK 字体（`fc-list`）；渲染失败也要保留 deck 并诚实标 `partial`。
+  图片页必须在页面上带**可见图注**（`Fig. N + 短题注`，可读、不溢出）。
 
 ## 3. 标准流程（Step 0 → Step 9）
 
@@ -116,6 +127,9 @@ python "$SKILL_DIR/scripts/import_deck.py" --work /app/work
 - **notes** 按角色提示改写为具体讲法（过渡 + 强调点 + 可能追问），避免复述页面。
 - **图片**：`figures[].path` 用 `work/figures/` 下真实文件；示意图注明"示意图，非实验数据"。
 - 页数超限：优先合并/删减支撑页（备查页 → 示意图页 → 合并相邻结果页），保主线页；不要缩小字号硬塞。
+- **语言与通用性**：`language` 以 `en` 开头时，标题/要点/讲稿/图注前缀全部用英文（`slide_patterns.json` 的 `*_en`），
+  中文时用中文并保留英文术语；`draft_spec.py` 的 `attach_uncited_refs()` 会把**未被任何页引用**的 Fig/Table
+  以"另见/See also"挂到方法或背景页（并记 warning），避免"论文章节/图未覆盖"。
 
 ### Step 5 编辑与版本化（`edit_deck.py`）—— Q9 核心步骤
 ```bash
@@ -142,8 +156,11 @@ python "$SKILL_DIR/scripts/build_deck.py" --spec /app/work/deck_spec.json \
   --out /app/output/deck.pptx --report /app/work/build_report.json
 ```
 在模板包上生成：移除模板样例页；每页用版式占位符（封面 `Title Slide`，内容页 `Title and Content`）；
-图片等比嵌入右侧版位；备注写入 notesSlide；按版面计算 16–20pt 正文 / 26–30pt 标题；
+图片等比嵌入右侧版位，并在图下/右下 `figure_caption` 区域加**可见图注**（`图注 | Fig. N 短题注` / `Caption | Fig. N …`，
+超长截断到约两行加 `…`，字号 `caption_pt=16`，颜色 `colors.caption`）；备注写入 notesSlide；按版面计算 16–20pt 正文 / 26–30pt 标题；
 **真实嵌入图片**（媒体 ≥1KB），每张图绑定 `Fig. N`/`Table N` 引用。
+东亚字体：模板主题 `ea` 缺失时 Windows 用 Microsoft YaHei；其他平台用 `fc-list` 在 `fonts.ea_fallbacks_cross_platform`
+中选首个可用字体（失败回退首项并记 warning）。
 
 ### Step 7 渲染预览（`render_preview.py`）
 ```bash
@@ -163,6 +180,12 @@ python "$SKILL_DIR/scripts/check_deck.py" --deck /app/output/deck.pptx --spec /a
 示意图标注、图片嵌入、预览页数一致、**叙事角色覆盖（narrative_roles）**、**版本记录（version_history）**、
 **逐页 diff（edit_diff）**、**编辑不变量（edit_invariants）**、**真实嵌图与图源绑定（chart_binding）**。
 - 退出码 0=全过；3=有 critical 未过（看 `verification.json` 的 `checks[].pass=false`）。
+- 判据可调（`assets/deck_config.json`）：`key_number_coverage_min`（默认 0.85）、`refs_coverage_min`（默认 0.70），
+  对数值/图表较多的论文不再要求 100%；`mainline` 按结构角色 + 通用双语关键词判定（不绑定学科）；
+  `narrative_roles` 按 `spec.meta.language` 选 `plan_role`/`plan_role_en`；
+  `chart_binding` 的 `expected_charts = min(min_real_charts, figures_map.n_fig_files)`（无数值图文件时不误杀）。
+- `verification.per_slide`：逐页 `slide/title/role_code/claim/evidence/checks{title_placeholder,min_font_pt,no_overflow,notes_ok,notes_similarity,pictures,evidence_refs}`；
+  `verification.critical_failed`：未过的 critical 检查 id 列表（空即通过）。
 - 修法：缺数值 → 从 `paper_analysis.json` 找原句补回；缺要素 → 补页/改 role/title；
   版本记录缺 → 补 `edit_plan.json` 加一条真实编辑再跑 Step 5；备注相似 → 改写 notes；
   溢出/字号 → 删字或拆页（不低于 `min_body_pt`）。
@@ -171,8 +194,11 @@ python "$SKILL_DIR/scripts/check_deck.py" --deck /app/output/deck.pptx --spec /a
 ```bash
 python "$SKILL_DIR/scripts/finalize_result.py" --work /app/work --outdir /app/output
 ```
-生成：`result.json`（动态对齐 `output_contract`，含 `case_id/status/sources/uncertainty/changes/version_history/edit_log/slide_diff/edit_summary`）、
-`_contract_report.json`、`slide_plan.json`（role 为叙事角色）、`evidence_map.json`、`speaker_notes.md`、
+生成：`result.json`（动态对齐 `output_contract`，含 `case_id/status/sources/uncertainty/changes/version_history/edit_log/slide_diff/edit_summary/slide_gold/chart_policy/run_log`）、
+`_contract_report.json`、`slide_plan.json`（role 为叙事角色，逐页含 `time_sec`）、`evidence_map.json`、`speaker_notes.md`、
+`slide_gold.json`（页级金标准：每页 claim/must_numbers/must_refs/source_locator/figures_embedded/notes_present/verified）、
+`chart_policy.json`（每图/表：`reference_original_only` 原图引用 或 `redrawable_from_table` 可重绘）、
+`run_log.json`（各步骤 rc/耗时/日志，schema `q9-pipeline-log/v2`）、
 `usage_notes.md`、`reproduce.py`、`scripts/`、`assets/`、`versions/`、`edit_log.json`、`version_history.json`。
 - 看 `_contract_report.json`：`defaulted_by_type` 或 `missing` 非空 → 补真实值或如实标 `partial`。
 - 交付前确认 `/app/output` 下 `deck.pptx`、`preview.pdf`、`result.json` 都存在；`uncertainty` 写清任何降级。
@@ -188,16 +214,17 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 
 | 脚本 | 作用 | 失败/异常时 |
 |-|-|-|
-| `inspect_inputs.py` | 读契约/约束/模板/论文文本/starting_deck | 找不到论文或模板 → `status=partial` 并写 warnings；PDF 提取失败 → 尝试 tex/txt |
+| `run_pipeline.py` | 一键 9 步流水线（鲁棒版）：任一步失败不退出，记录 rc/耗时/日志；最后**总是**执行 finalize，缺 deck/verification 时写诚实降级结果 | 上游失败 → 自动 `fallback_spec`（8 页诚实占位骨架，不编造）；finalize 失败 → 看 `run_log.json` 的 `failed_steps` |
+| `inspect_inputs.py` | 读契约/约束/模板/论文文本/starting_deck（兼容多套键名：paper/pdf/manuscript、template/template_pptx、starting_deck/existing_deck…） | 找不到论文或模板 → `status=partial` 并写 warnings；PDF 提取失败 → 尝试 tex/txt |
 | `analyze_paper.py` | 抽章节/题注/数值/语义句 | 标题/章节识别差 → 在 spec 手改并在 uncertainty 记明 |
 | `extract_figures.py` | 按页序题注对齐抽图 | 缺图/矢量图/扫描件 → 保留文字引用，不伪造图片 |
 | `draft_spec.py` | 生成 v1 spec 草稿 | 页数超限自动裁剪并记 warning；数值缺失进备查页 |
 | `import_deck.py` | 解析既有 starting_deck 为 spec | 无 starting_deck 则跳过；解析失败回退 draft 并记 warning |
 | `edit_deck.py` | 编辑/版本快照/逐页 diff/回退 | 数值或引用丢失 → `invariants` 标出，补回后重跑；`--rollback vN` 恢复 |
 | `build_deck.py` | 模板上生成 pptx + notes | 版式名不存在 → 回退 `Title and Content` 并记 warning；正文溢出 → 降字号到下限并告警 |
-| `render_preview.py` | PDF/PNG 预览与 render_log | 无 Office/LibreOffice → 内置兜底 PDF，`render_log.status=partial` |
-| `check_deck.py` | 26 项自检（含 Q9 版本/编辑/叙事检查） | critical 未过 → 不宣称 success；按证据修正后重跑 |
-| `finalize_result.py` | 契约对齐 + 运行包 + 版本记录 | 契约字段缺失 → 按类型占位并强制 `status=partial` |
+| `render_preview.py` | PDF/PNG 预览与 render_log | 无 Office/LibreOffice → 内置兜底 PDF，`render_log.status=partial`；无 pdftoppm → 仅 PDF |
+| `check_deck.py` | 26 项自检（含 Q9 版本/编辑/叙事/页级审计） | critical 未过 → 不宣称 success；按证据修正后重跑；阈值在 `deck_config.json` |
+| `finalize_result.py` | 契约对齐 + 运行包 + 版本记录 + `slide_gold/chart_policy/run_log` | 契约字段缺失 → 按类型占位并强制 `status=partial` |
 | `contract_adapter.py` | 动态契约对齐库 | 契约找不到 → 通用字段 + 说明 |
 | `pptx_lite.py` | 纯标准库 OOXML 解析/审计 | 解析失败返回 error 字段，不抛异常 |
 
@@ -212,7 +239,7 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 | 模板缺版式/占位符不足 | 回退 `Title and Content`/`Title Slide`，不新建母版；写 `build_report.warnings` |
 | 长标题/正文溢出 | 标题自动 30→28→26pt 可两行；正文 20→16pt 自适应，仍溢出则删字或拆页，不静默溢出 |
 | 页数超限 | 编辑裁剪备查页 → 示意图页 → 合并相邻结果页；保封面/背景/方法/结果/局限/结论；记 `edit_log` |
-| 字体缺失/字体替换 | 拉丁用模板主题字体，中文用 Microsoft YaHei；渲染回退记 `render_log` 与 uncertainty |
+| 字体缺失/字体替换 | 拉丁用模板主题字体；东亚字体优先模板主题 ea，缺失时 Windows 用 Microsoft YaHei、Linux/macOS 用 `fc-list` 选 `ea_fallbacks_cross_platform` 首个可用；渲染回退记 `render_log` 与 uncertainty |
 | 导出失败/渲染失败 | 保留 deck 源文件，`render_log` 记错误与后端，`status=partial`；不伪造预览文件 |
 | 编辑导致数值/引用丢失 | `invariants` 报 `decimal_or_percent_lost`/`refs_lost` → 从原文/备查页补回，或 `--rollback vN` 回退 |
 | 编辑计划无 `reason` 或版本数 <2 | `check_deck.py` `edit_diff`/`version_history` critical 失败 → 补真实编辑与原因后重跑 Step 5 |
@@ -232,6 +259,9 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 - [ ] `version_history` ≥2 条有 `what+why+rollback`；`edit_log` ≥2 条有 `slide/before/after/change/reason`
 - [ ] `edit_summary.invariants` 无 `decimal_or_percent_lost` / `refs_lost`；快照 `versions/vN` 存在
 - [ ] `preview.pdf` 页数与 deck 一致；`render_log` 记录真实后端
+- [ ] `slide_gold.json` 逐页有 claim/must_numbers/must_refs/verified；`chart_policy.json` 标注每图/表"原图引用/可重绘"；`run_log.json` 列齐各步骤 rc
+- [ ] 图片页有可见图注（`Fig. N 短题注`）；`slide_plan` 逐页有 `time_sec` 且总时长 ≈ `duration_minutes*60`
+- [ ] 语言一致（无中英混排）、学科无关（无写死某学科关键词）、`min_body_pt` 与 `max_title_chars` 未突破
 - [ ] `usage_notes.md`/`reproduce.py`/脚本资源已随 `/app/output` 打包
 
 ## 7. 最小调用示例（示意，非真实案例结果）
@@ -268,11 +298,14 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 ## 8. 可调参数与按评语快速迭代（为网站侧二次修改预留）
 
 所有可调项集中在四处，**不写死在脚本里**：
-- `assets/deck_config.json`：版面几何、字号档 `body_pt_candidates`、`min_body_pt/min_title_pt`、
-  `max_bullets_per_slide`、`methods_max_bullets_before_edit`、`notes_jaccard_max`、
+- `assets/deck_config.json`：版面几何（含 `figure_caption` 图注区）、字号档 `body_pt_candidates`、
+  `min_body_pt/min_title_pt/max_title_chars`、`max_bullets_per_slide`、`methods_max_bullets_before_edit`、
+  `notes_jaccard_max`、`key_number_coverage_min`、`refs_coverage_min`、`show_figure_caption`、`caption_pt`、
+  `fonts.ea_fallbacks_cross_platform`、
   `edit_rules`（`min_versions` / `min_edit_log_entries` / `require_rollback_note` / `min_real_charts` / `min_chart_bytes`）。
-- `assets/slide_roles.json`：spec `role` → `plan_role`（写进 `slide_plan.role` 的叙事角色名）映射。
-- `assets/slide_patterns.json`：各角色默认标题词、页序模板、术语对照表 `title_glossary`。
+- `assets/slide_roles.json`：spec `role` → `plan_role`（中文）/`plan_role_en`（英文）映射。
+- `assets/slide_patterns.json`：各角色默认标题（`default_title/default_title_en`）、讲稿（`notes/notes_en`）、
+  页序模板、术语对照表 `title_glossary`（仅中文且仅命中时使用，缺失不影响通用学科）。
 - `work/edit_plan.json`（或 `--edits` 指定）：Agent 侧编辑动作清单（op/slide/reason/改写内容），**每轮迭代主要改这里**。
 
 | 评语/问题 | 先改哪里 | 说明 |

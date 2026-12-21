@@ -2,14 +2,14 @@
 
 > 本地测评器（`evaluators/run_eval.py Q9`）按平台题面的 40/25/15/10/10+5 口径做结构复刻，**只用于防退步与找缺口**，
 > 不等于平台分（平台由隐藏 rubric 判"讲得好不好/每页叙事角色是否合理"）。不要为本地分改判据或写死字段。
-> 本地 Q9 对照：平台公开最高 83.0 / 中位 78.0（100 分制参考，仅作对照，不参与打分）。
+> 本地 Q9 对照：平台公开最高 83.0 / 中位约 75.3（100 分制参考，仅作对照，不参与打分；v1 平台 69.33）。
 
 ## 一、分项 → 交付证据映射（自查用）
 
 | 分项（满分） | Q9 交付证据 | 自查 |
 |-|-|-|
 | 任务完成度 15 | 契约 `output_contract` 9 字段全覆盖 + `case_id` + `status` + deck 有效/页数 ≤ 上限 | `_contract_report.json`、`check_deck` |
-| 结果正确性 15 | 19 个关键数值上屏且与论文一致；`Fig. 2/4/5`、`Table 1/2` 引用命中且无不存在的编号 | `q9.c.numbers`、`q9.c.refs` |
+| 结果正确性 15 | 关键数值上屏且与论文一致（覆盖率阈值 `key_number_coverage_min=0.85`）；`Fig./Table` 引用命中且无不存在的编号（覆盖率 `refs_coverage_min=0.70`） | `q9.c.numbers`、`q9.c.refs` |
 | 结果完整性 5 | 六类要素：论文主线、页结构、图表引用、讲解逻辑、模板约束、导出渲染 | `q9.c.six` |
 | 结果可核验性 5 | 预览 PDF 页数 ≈ 幻灯片数；`render_log` 有 backend/files/fonts；`verification` 非空 | `q9.v.renderlog`、`q9.v.verify` |
 | 质量增益 15 | 与无 Skill 基线（`runs/q9_baseline`）配对：实际效果提升 25pp 为满 | `--baseline` |
@@ -38,8 +38,11 @@
 ## 三、迭代记录模板（每轮填，写入 `report/阶段报告-Q9.md`）
 | 轮次 | 触发（评语/本地缺口） | 改动项（文件/参数） | 预期 | 复测分（实际/增益/创新/可靠/生态） | 采纳? |
 |-|-|-|-|-|-|
-| v1 | — | 初版 9 步流水线 + 版本化编辑 | 实际 40 / 版本记录满 | 见 `reports/q9_v1.md` | 基线 |
-| v2 | … | … | … | … | … |
+| v1 | — | 初版 9 步流水线 + 版本化编辑 | 实际 40 / 版本记录满 | 本地 100/105；平台 attempt 172192 = 69.33（partial，通用评语） | 基线 |
+| v2（激进轮 1） | 平台 69.33 远低于本地 100 → 判定 v1 过拟合本地化学论文/Office 环境/固定阈值 | ①语言与学科无关（`T()/pick_lang`、`slide_patterns.*_en`、`plan_role_en`、`mainline` 角色+通用词）；②跨平台渲染与字体（LibreOffice→COM→兜底、`ea_fallbacks_cross_platform`、`fc-list`）；③鲁棒流水线（不中止、`fallback_spec`、总是 finalize）；④阈值放宽（0.85/0.70、`chart_binding` 按 `n_fig_files`）；⑤新增交付证据（`slide_gold`、`chart_policy`、`run_log`、`verification.per_slide`、`time_sec`）；⑥可见图注；⑦缺模板合成默认模板（`mini_template.py`）；⑧`attach_uncited_refs` 挂载未引用图表 | 隐藏案例异领域/异语言/无 Office/缺模板时不崩、不误杀、不混排；证据面更全 | 本地 100.0/105 无退步；回归 en/limit8/minimal/startdeck/notpl/nopaper 全部 `status` 符合预期（无 Office 真实渲染 26/26） | 待平台出分 |
+| v3 | 待 v2 平台出分 | | | | |
+
+**v2 明确假设（对应平台检验）**：平台分低主要来自（a）隐藏案例与本地化学论文不同 → 写死的化学关键词/中文文案/100% 覆盖率/≥3 张实图判定造成 critical 失败或内容混排；（b）平台沙箱无 Office → 兜底 PDF 劣质 + `render_log.status=partial` → `status=partial`；（c）平台看"可核验证据"（页级金标准/图表策略/运行日志/时间分配/可见图注），v1 缺这些支撑 → 使用增益与创新分偏低。若 v2 得分上升则保留，若某维度无变化则下一轮收敛到精细化。
 
 **原则**：每轮只动 1–2 个明确假设；改动前留 `version_history` 或目录备份；跌分回滚。
 修改"内容/编辑"优先进 `work/edit_plan.json` 与 `assets/*.json`，不写死进脚本；不修改 `evaluators/`。

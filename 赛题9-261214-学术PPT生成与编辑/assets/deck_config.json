@@ -1,5 +1,5 @@
 {
-  "skill_version": "q9-academic-deck-edit-v1",
+  "skill_version": "q9-academic-deck-edit-v2",
   "default_slide_limit": 14,
   "default_duration_minutes": 20,
   "min_slides": 8,
@@ -11,9 +11,12 @@
   "bullet_max_chars": 88,
   "notes_jaccard_max": 0.55,
   "notes_min_chars": 8,
-  "key_number_rule": "value contains '.' or unit is '%' (from abstract/results/limitations/conclusion/tables)",
-  "key_number_coverage_min": 1.0,
   "max_title_chars": 112,
+  "key_number_rule": "小数或百分数（来自摘要/结果/局限/结论/表格）；覆盖率阈值可调，未覆盖的列在 verification 里如实报告",
+  "key_number_coverage_min": 0.85,
+  "refs_coverage_min": 0.7,
+  "show_figure_caption": true,
+  "caption_pt": 16,
   "edit_rules": {
     "auto_merge_schematic_into_methods": true,
     "auto_fold_data_summary": true,
@@ -27,13 +30,14 @@
   "layout": {
     "title": "Title Slide",
     "content": "Title and Content",
-    "fallback": "Title and Content"
+    "title_only": "Title Only"
   },
   "geometry": {
-    "title": [0.67, 0.30, 12.0, 1.25],
+    "title": [0.67, 0.3, 12.0, 1.25],
     "body": [0.67, 1.75, 12.0, 4.95],
     "body_with_picture": [0.67, 1.75, 4.95, 4.95],
-    "picture": [5.85, 1.95, 6.75, 3.797],
+    "picture": [5.85, 1.95, 6.75, 3.8],
+    "figure_caption": [5.85, 5.82, 6.75, 0.85],
     "cover_title": [0.85, 1.75, 11.63, 1.95],
     "cover_subtitle": [1.0, 3.95, 11.33, 1.5]
   },
@@ -41,13 +45,16 @@
     "title": "1F3864",
     "body": "333333",
     "subtitle": "2E75B6",
-    "accent_bar": "1F4E79"
+    "caption": "595959"
   },
   "fonts": {
     "latin_fallback": "Calibri",
-    "ea_fallback": "Microsoft YaHei"
+    "ea_fallback": "Microsoft YaHei",
+    "ea_fallbacks_cross_platform": ["Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "SimSun"]
   },
   "style_overrides": {
-    "comment": "默认严格继承模板主题/母版/版式；仅在明确需要时改这里，并记录到 result.template_used.overrides"
+    "title_bold": true,
+    "body_bullet": true,
+    "figure_caption_italic": false
   }
 }

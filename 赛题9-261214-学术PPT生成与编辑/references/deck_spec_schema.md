@@ -8,7 +8,7 @@
 | 字段 | 说明 | 可改 |
 |-|-|-|
 | `meta.case_id` | 案例 id（来自 `case.json`） | 否 |
-| `meta.language` / `audience` / `duration_minutes` / `slide_limit` | 约束（来自契约） | 否（约束变了由 inspect 覆盖） |
+| `meta.language` / `audience` / `duration_minutes` / `slide_limit` | 约束（来自契约）；`language` 决定页面/讲稿/图注语言（zh-* → 中文，en-* → 英文） | 否（约束变了由 inspect 覆盖） |
 | `meta.title` | 论文标题（封面标题） | 可润色，不改事实 |
 | `meta.paper` / `template` | 输入路径 | 否 |
 | `meta.skill_version` | Skill 版本 | 由资产决定 |
@@ -22,7 +22,7 @@
 | 字段 | 说明 | 改写规则 |
 |-|-|-|
 | `slide` | 页号（`edit_deck.py` 自动重排） | 不手改 |
-| `role` | 机器角色名：`title/background/question/methods/schematic/results_structure/results_optical/results_performance/results_mechanism/results_stability/results_other/data_summary/limitations/conclusion` | 只从上面取值；`slide_plan.role` 用 `assets/slide_roles.json` 映射后的叙事角色名 |
+| `role` | 机器角色名：`title/background/question/methods/schematic/results_structure/results_optical/results_performance/results_mechanism/results_stability/results_other/data_summary/limitations/conclusion`（结果类角色按主题归并，不绑定学科；无对应章节时可省略该页） | 只从上面取值；`slide_plan.role` 用 `assets/slide_roles.json` 的 `plan_role`（中）/`plan_role_en`（英）映射后的叙事角色名，并带 `time_sec` 时间分配 |
 | `title` | 页标题（一句主张，非"结果 1"） | 可改写；≤ ~56 中文字；不改数字/图表编号 |
 | `subtitle` | 仅封面副标题 | 可改写 |
 | `claim` | 这页要让听众记住的一句话 | 可改写，须与要点一致 |
