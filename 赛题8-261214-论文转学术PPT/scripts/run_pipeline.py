@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Q8 一键流水线：inspect → analyze → figures → (draft) → build → render → check → finalize。
+"""Q8 一键流水线：inspect → analyze → figures → (draft) → narrative(init/apply) → build → render → check → finalize。
 
 默认不覆盖已有的 work/deck_spec.json（保护 Agent 审阅改写后的版本）；需要重新起草时加 --redraft。
 每一步都把真实 stdout/stderr 透传；任何关键步骤失败立即停止并给出原因。
@@ -54,10 +54,10 @@ def main():
         cmd += ["--paper", a.paper]
     if a.template:
         cmd += ["--template", a.template]
-    if step("1/8 inspect_inputs", cmd) != 0:
+    if step("1/9 inspect_inputs", cmd) != 0:
         sys.exit("inspect_inputs 失败")
-    for name, script in (("2/8 analyze_paper", "analyze_paper.py"),
-                         ("3/8 extract_figures", "extract_figures.py")):
+    for name, script in (("2/9 analyze_paper", "analyze_paper.py"),
+                         ("3/9 extract_figures", "extract_figures.py")):
         if step(name, [py, os.path.join(HERE, script), "--work", work]) != 0:
             sys.exit(f"{script} 失败")
     spec = os.path.join(work, "deck_spec.json")
@@ -79,15 +79,19 @@ def main():
             print(f"[guard] deck_spec.json 无法解析（{e}），重新起草")
             redraft = True
     if redraft:
-        if step("4/8 draft_spec", [py, os.path.join(HERE, "draft_spec.py"), "--work", work,
+        if step("4/9 draft_spec", [py, os.path.join(HERE, "draft_spec.py"), "--work", work,
                                    "--config", cfg]) != 0:
             sys.exit("draft_spec 失败")
     else:
-        print(f"\n=== [4/8 draft_spec] ===\n已有 {spec}，保留 Agent 版本（如需重起草加 --redraft）")
-    # 4b 保守清理（去省略号/悬空词、去重、示意图限定语、表格裁剪；不改数字与定位）
-    if step("4b/8 polish_spec", [py, os.path.join(HERE, "polish_spec.py"),
-                                 "--work", work, "--config", cfg]) != 0:
-        sys.exit("polish_spec 失败")
+        print(f"\n=== [4/9 draft_spec] ===\n已有 {spec}，保留 Agent 版本（如需重起草加 --redraft）")
+    # 4b/9 narrative 工作表：首次生成（之后 Agent 填写并重跑本命令）；已填写则合并回 deck_spec
+    nar = os.path.join(work, "narrative.json")
+    if not os.path.isfile(nar):
+        step("4b/9 narrative_init", [py, os.path.join(HERE, "apply_narrative.py"), "--work", work,
+                                     "--config", cfg, "--init"])
+    else:
+        step("4b/9 apply_narrative", [py, os.path.join(HERE, "apply_narrative.py"), "--work", work,
+                                      "--config", cfg])
     inputs = {}
     try:
         import json
@@ -96,15 +100,15 @@ def main():
         pass
     template = a.template or inputs.get("template") or ""
     deck = os.path.join(outdir, "deck.pptx")
-    if step("5/8 build_deck", [py, os.path.join(HERE, "build_deck.py"), "--spec", spec,
+    if step("5/9 build_deck", [py, os.path.join(HERE, "build_deck.py"), "--spec", spec,
                                "--template", template, "--out", deck, "--config", cfg,
                                "--report", os.path.join(work, "build_report.json")]) != 0:
         sys.exit("build_deck 失败")
-    if step("6/8 render_preview", [py, os.path.join(HERE, "render_preview.py"), "--deck", deck,
+    if step("6/9 render_preview", [py, os.path.join(HERE, "render_preview.py"), "--deck", deck,
                                    "--spec", spec, "--outdir", outdir,
                                    "--report", os.path.join(work, "render_log.json")]) not in (0,):
         sys.exit("render_preview 失败")
-    rc = step("7/8 check_deck", [py, os.path.join(HERE, "check_deck.py"), "--deck", deck,
+    rc = step("7/9 check_deck", [py, os.path.join(HERE, "check_deck.py"), "--deck", deck,
                                  "--spec", spec, "--work", work, "--config", cfg,
                                  "--render-log", os.path.join(work, "render_log.json"),
                                  "--out", os.path.join(work, "verification.json")])
@@ -114,7 +118,7 @@ def main():
     fin = [py, os.path.join(HERE, "finalize_result.py"), "--work", work, "--outdir", outdir, "--spec", spec]
     if a.no_bundle:
         fin.append("--no-bundle")
-    if step("8/8 finalize_result", fin) != 0:
+    if step("8/9 finalize_result", fin) != 0:
         sys.exit("finalize_result 失败")
     print(f"\n[done] deck={deck}\n[done] result={os.path.join(outdir, 'result.json')}")
     if rc == 3:

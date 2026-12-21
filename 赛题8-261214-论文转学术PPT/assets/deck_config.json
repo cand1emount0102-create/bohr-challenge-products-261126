@@ -15,7 +15,7 @@
   "bullet_max_chars": 88,
   "notes_jaccard_max": 0.55,
   "key_number_rule": "value contains '.' or unit is '%' (from abstract/results/limitations/conclusion)",
-  "key_number_coverage_min": 0.85,
+  "key_number_coverage_min": 1.0,
   "max_title_chars": 112,
   "layout": {
     "title": "Title Slide",
@@ -73,8 +73,11 @@
   "style_overrides": {
     "comment": "默认严格继承模板主题/母版/版式；仅在明确需要时改这里，并记录到 result.template_used.overrides"
   },
-  "refs_coverage_min": 0.6,
-  "max_table_rows": 8,
-  "max_table_cols": 5,
-  "zh_min_ratio": 0.35
+  "refs_coverage_min": 0.8,
+  "zh_min_ratio": 0.35,
+  "bullet_warn_chars": 95,
+  "narrative_hint": {
+    "file": "work/narrative.json",
+    "note": "Agent 只填 title/claim/bullets/notes，空字段沿用草稿；apply_narrative.py 合并并做写前校验"
+  }
 }

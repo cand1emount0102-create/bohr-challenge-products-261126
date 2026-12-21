@@ -17,7 +17,6 @@ import json
 import math
 import os
 import re
-import shutil
 import sys
 import zipfile
 from datetime import datetime
@@ -156,79 +155,6 @@ def pic_xml(sid, rid, name, pos, descr=""):
         f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>')
 
 
-def _cell_xml(text, header, fill, border, font_pt, latin, ea, color):
-    rpr = (f'<a:rPr lang="zh-CN" sz="{int(round(font_pt * 100))}" b="{1 if header else 0}" dirty="0">'
-           f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>'
-           f'<a:latin typeface="{escape(latin)}"/><a:ea typeface="{escape(ea)}"/></a:rPr>')
-    def ln(w):
-        return (f'<a:ln{w} w="6350" cap="sq" cmpd="sng" algn="ctr"><a:solidFill>'
-                f'<a:srgbClr val="{border}"/></a:solidFill></a:ln{w}>')
-    border_xml = ln("L") + ln("R") + ln("T") + ln("B")
-    return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>'
-            f'<a:r>{rpr}<a:t>{escape(str(text))}</a:t></a:r>'
-            f'<a:endParaRPr lang="zh-CN" sz="{int(round(font_pt * 100))}"/></a:p></a:txBody>'
-            f'<a:tcPr marL="64008" marR="64008" marT="45720" marB="45720" anchor="ctr">'
-            f'{border_xml}<a:solidFill><a:srgbClr val="{fill}"/></a:solidFill></a:tcPr></a:tc>')
-
-
-def _row_heights(cols, rows, widths, font_pt):
-    hs = []
-    for r in [cols] + rows:
-        mx = 1
-        for j in range(len(cols)):
-            cell = r[j] if j < len(r) else ""
-            mx = max(mx, est_lines(cell, font_pt, widths[j], pad_in=0.16))
-        hs.append(max(0.30, mx * font_pt * 1.28 / 72.0 + 0.10))
-    return hs
-
-
-def _fit_table(columns, rows, box_w_in, box_h_in, max_pt=14, min_pt=9):
-    cols = [str(c) for c in columns]
-    rows = [[str(c) for c in r] for r in rows]
-    weights = []
-    for j in range(len(cols)):
-        vals = [cols[j]] + [r[j] if j < len(r) else "" for r in rows]
-        weights.append(max(3.0, min(26.0, max(text_units(v) for v in vals))))
-    tot = sum(weights) or 1.0
-    widths = [max(0.62, box_w_in * w / tot) for w in weights]
-    scale = box_w_in / sum(widths)
-    widths = [w * scale for w in widths]
-    for sz in range(max_pt, min_pt - 1, -1):
-        hs = _row_heights(cols, rows, widths, sz)
-        if sum(hs) <= box_h_in:
-            return sz, hs, rows, widths
-    sz = min_pt
-    hs = _row_heights(cols, rows, widths, sz)
-    while len(rows) > 1 and sum(hs) > box_h_in:
-        rows = rows[:-1]
-        hs = _row_heights(cols, rows, widths, sz)
-    return sz, hs, rows, widths
-
-
-def table_xml(sid, name, pos, columns, rows, font_pt, row_heights, widths, header_fill, body_color, latin, ea, border):
-    x, y, w, h = (emu(v) for v in pos)
-    grid = "".join(f'<a:gridCol w="{emu(wd)}"/>' for wd in widths)
-    trs = []
-    all_rows = [list(columns)] + [list(r) for r in rows]
-    for i, r in enumerate(all_rows):
-        header = i == 0
-        fill = header_fill if header else ("F2F5F9" if i % 2 == 0 else "FFFFFF")
-        color = "FFFFFF" if header else body_color
-        tcs = []
-        for j in range(len(columns)):
-            cell = r[j] if j < len(r) else ""
-            tcs.append(_cell_xml(cell, header, fill, border, font_pt, latin, ea, color))
-        rh = emu(row_heights[i] if i < len(row_heights) else 0.3)
-        trs.append(f'<a:tr h="{rh}">' + "".join(tcs) + "</a:tr>")
-    return (
-        f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{sid}" name="{escape(name)}"/>'
-        '<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>'
-        f'<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></p:xfrm>'
-        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
-        '<a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>'
-        f'<a:tblGrid>{grid}</a:tblGrid>' + "".join(trs) + '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>')
-
-
 def notes_slide_xml(notes_text):
     paras = []
     for ln in str(notes_text or "").splitlines() or [""]:
@@ -347,24 +273,6 @@ def main():
     theme = tf.get("theme") or {}
     latin = theme.get("minor") or (cfg.get("fonts") or {}).get("latin_fallback", "Calibri")
     ea = theme.get("ea") or (cfg.get("fonts") or {}).get("ea_fallback", "Microsoft YaHei")
-    font_fallback = ""
-    if os.name != "nt" and shutil.which("fc-list"):
-        try:
-            import subprocess as _sp
-            _r = _sp.run(["fc-list", ":lang=zh", "family"], capture_output=True, timeout=15)
-            installed = _r.stdout.decode("utf-8", "replace")
-            if ea and ea not in installed:
-                for cand in ("Noto Sans CJK SC", "Noto Serif CJK SC", "Source Han Sans SC",
-                             "Source Han Sans CN", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
-                             "Droid Sans Fallback"):
-                    if cand in installed:
-                        font_fallback = f"ea {ea!r} 不在渲染机字体库，正文改用可用中文字体 {cand!r}（主题 part 与母版不改）"
-                        ea = cand
-                        break
-                else:
-                    font_fallback = f"ea {ea!r} 未安装且未发现候选中文字体，交由渲染器回退"
-        except Exception as _e:  # noqa: BLE001
-            font_fallback = f"字体探测失败: {_e}"
     colors = cfg.get("colors", {})
     dk2 = (theme.get("colors") or {}).get("dk2", "")
     title_color = dk2 if re.fullmatch(r"[0-9a-fA-F]{6}", dk2 or "") else colors.get("title", "1F3864")
@@ -526,39 +434,9 @@ def main():
                                  [para_xml(title, tsz, True, title_color, latin, ea)]))
             sid += 1
             slide_meta["title_pt"] = tsz
-            tbl = sl.get("table") or {}
-            has_tbl = bool(tbl.get("columns") and tbl.get("rows"))
-            valid_figs = [f for f in figs if os.path.isfile(str(f.get("path", "")))]
-            if len(valid_figs) > 2:
-                warnings.append(f"slide {idx}: 仅排入前 2 张图，其余 {len(valid_figs) - 2} 张未排入")
-                valid_figs = valid_figs[:2]
-            if has_tbl:
-                box = g_body
-                tbox = list(box)
-                if bullets:
-                    lead_h = min(1.25, 0.34 * len(bullets) + 0.32)
-                    lead_box = [box[0], box[1], box[2], lead_h]
-                    bsz = fit_body(bullets, lead_box[2], lead_box[3], cands, min_pt=min_body)
-                    paras = [para_xml(b, bsz, False, body_color, latin, ea, bullet=True, space_after=2) for b in bullets]
-                    b_ph_type, b_ph_idx = ph_of(("body", "obj", "tx"), "body", "1")
-                    shapes.append(sp_xml(sid, "Content Placeholder 2", b_ph_type, b_ph_idx, lead_box, paras))
-                    sid += 1
-                    slide_meta["body_pt"] = bsz
-                    tbox = [box[0], box[1] + lead_h + 0.08, box[2], max(1.0, box[3] - lead_h - 0.08)]
-                tfont, row_hs, used_rows, col_ws = _fit_table(
-                    tbl.get("columns") or [], tbl.get("rows") or [], tbox[2], tbox[3], max_pt=14, min_pt=9)
-                n_all = len(tbl.get("rows") or [])
-                if len(used_rows) < n_all:
-                    warnings.append(f"slide {idx}: 表格 {n_all} 行超出可读高度，截断到 {len(used_rows)} 行（完整数据见论文表格）")
-                if used_rows:
-                    shapes.append(table_xml(sid, f"Table {sid}", tbox, tbl.get("columns") or [], used_rows,
-                                            tfont, row_hs, col_ws,
-                                            title_color, body_color, latin, ea, "BFC9D4"))
-                    sid += 1
-                    slide_meta["table"] = {"rows": len(used_rows), "cols": len(tbl.get("columns") or []),
-                                           "font_pt": tfont, "source": tbl.get("ref", "")}
-            if bullets and not has_tbl:
-                box = g_body_pic if valid_figs else g_body
+            primary_pic = figs[0] if figs and os.path.isfile(figs[0].get("path", "")) else None
+            if bullets:
+                box = g_body_pic if primary_pic else g_body
                 bsz = fit_body(bullets, box[2], box[3], cands, min_pt=min_body)
                 paras = [para_xml(b, bsz, False, body_color, latin, ea, bullet=True, space_after=4) for b in bullets]
                 b_ph_type, b_ph_idx = ph_of(("body", "obj", "tx"), "body", "1")
@@ -568,46 +446,34 @@ def main():
                 total_lines = sum(est_lines(b, bsz, box[2], pad_in=0.32) for b in bullets)
                 if total_lines * bsz * 1.22 + len(bullets) * 5 > (box[3] - 0.06) * 72:
                     warnings.append(f"slide {idx}: 正文可能溢出（估算 {total_lines} 行 @ {bsz}pt）")
-            if valid_figs:
-                if len(valid_figs) == 1:
-                    regions = [list(g_pic)]
-                elif bullets and not has_tbl:
-                    gap = 0.12
-                    hh = (g_pic[3] - gap) / 2.0
-                    regions = [[g_pic[0], g_pic[1], g_pic[2], hh],
-                               [g_pic[0], g_pic[1] + hh + gap, g_pic[2], hh]]
+            if primary_pic:
+                img_counter += 1
+                raw = open(primary_pic["path"], "rb").read()
+                ext = os.path.splitext(primary_pic["path"])[1].lower().lstrip(".")
+                ext = "jpeg" if ext in ("jpg", "jpeg") else ext
+                mname = f"ppt/media/q8image{img_counter}.{ext}"
+                parts[mname] = raw
+                all_media_parts.add(mname)
+                rid_img = f"rId{2 + len([r for r in rels if '/image"' in r])}"
+                rels.append(f'<Relationship Id="{rid_img}" Type="{REL_IMAGE}" Target="../media/{os.path.basename(mname)}"/>')
+                dims = pptx_lite.image_dims(raw) or (1600, 900)
+                aw, ah = dims[0] / dims[1], g_pic[2] / g_pic[3]
+                if aw > ah:
+                    pw, ph = g_pic[2], g_pic[2] / aw
                 else:
-                    gap = 0.16
-                    ww = (g_body[2] - gap) / 2.0
-                    regions = [[g_body[0], g_body[1], ww, g_body[3]],
-                               [g_body[0] + ww + gap, g_body[1], ww, g_body[3]]]
-                for k, fg in enumerate(valid_figs):
-                    img_counter += 1
-                    raw = open(fg["path"], "rb").read()
-                    ext = os.path.splitext(fg["path"])[1].lower().lstrip(".")
-                    ext = "jpeg" if ext in ("jpg", "jpeg") else ext
-                    mname = f"ppt/media/q8image{img_counter}.{ext}"
-                    parts[mname] = raw
-                    all_media_parts.add(mname)
-                    rid_img = f"rId{2 + len([r for r in rels if '/image' in r])}"
-                    rels.append(f'<Relationship Id="{rid_img}" Type="{REL_IMAGE}" Target="../media/{os.path.basename(mname)}"/>')
-                    dims = pptx_lite.image_dims(raw) or (1600, 900)
-                    reg = regions[k] if k < len(regions) else regions[0]
-                    aw = dims[0] / max(1, dims[1])
-                    if aw >= reg[2] / reg[3]:
-                        pw, ph = reg[2], reg[2] / aw
-                    else:
-                        ph, pw = reg[3], reg[3] * aw
-                    px = reg[0] + (reg[2] - pw) / 2
-                    py = reg[1] + (reg[3] - ph) / 2
-                    descr = str(fg.get("caption") or fg.get("ref") or "")[:180]
-                    shapes.append(pic_xml(sid, rid_img, f"Picture {sid}", [px, py, pw, ph], descr))
-                    sid += 1
-                slide_meta["pictures"] = len(valid_figs)
-            if not bullets and not has_tbl and not valid_figs:
+                    ph, pw = g_pic[3], g_pic[3] * aw
+                px = g_pic[0] + (g_pic[2] - pw) / 2
+                py = g_pic[1] + (g_pic[3] - ph) / 2
+                descr = str(primary_pic.get("caption") or primary_pic.get("ref") or "")[:180]
+                shapes.append(pic_xml(sid, rid_img, f"Picture {sid}", [px, py, pw, ph], descr))
+                sid += 1
+                slide_meta["pictures"] = 1
+                if len(figs) > 1:
+                    warnings.append(f"slide {idx}: 仅嵌入首张图 {primary_pic.get('ref')}，其余 {len(figs) - 1} 张未排入")
+            if not bullets and not primary_pic:
                 warnings.append(f"slide {idx}: 无正文且无图片")
 
-# 备注页
+        # 备注页
         notes_part = ""
         if notes and notes_master_part:
             notes_part = f"ppt/notesSlides/notesSlide{idx}.xml"
@@ -699,8 +565,7 @@ def main():
         "inherits": {"theme_fonts": [latin, ea], "slide_size": [slide_w_in, slide_h_in]},
         "slides": report_slides,
         "layout_mapping": [f"{k}→{v}" for k, v in layout_map_notes.items()],
-        "font_fallback": font_fallback,
-        "warnings": warnings + ([font_fallback] if font_fallback else []),
+        "warnings": warnings,
         "generated_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
         "status": "success" if ok and not doc.get("error") else "partial",
     }

@@ -133,41 +133,7 @@ def extract_pages(path, tools):
             return pages, "pdftotext-plain", ""
     except Exception:
         pass
-    # 加密/扫描/无文本层：先看是否可判定加密，再尝试 OCR 兜底
-    tools["pdf_text_empty"] = True
-    ocr, onote = ocr_pages(path, tools)
-    if ocr:
-        return ocr, "tesseract-ocr", "PDF 无文本层：已用 pdftoppm+tesseract OCR 前 12 页（可能有识别误差，已写入 uncertainty）"
-    return [], "failed", "未提取到 PDF 文本（可能为扫描件/加密/字体无 Unicode 映射）；" + (onote or "")
-
-
-def ocr_pages(path, tools, max_pages=12):
-    """扫描件兜底：pdftoppm 渲染 + tesseract OCR（仅当 PDF 无文本层时尝试，限页数与时间）。"""
-    import tempfile
-    if not (shutil.which("pdftoppm") and shutil.which("tesseract")):
-        return [], "缺少 pdftoppm 或 tesseract，无法 OCR"
-    tmp = tempfile.mkdtemp(prefix="q8ocr_")
-    pages = []
-    try:
-        for p in range(1, max_pages + 1):
-            prefix = os.path.join(tmp, f"p{p}")
-            rc, out, err = _run(["pdftoppm", "-r", "130", "-gray", "-png", "-f", str(p), "-l", str(p), path, prefix], timeout=60)
-            if rc != 0:
-                break
-            imgs = sorted(glob.glob(prefix + "*.png"))
-            if not imgs:
-                break
-            rc2, txt, err2 = _run(["tesseract", imgs[0], "stdout", "-l", "eng"], timeout=90)
-            if rc2 != 0:
-                tools["ocr_error"] = err2[:120]
-                break
-            pages.append(txt or "")
-        tools["tesseract"] = bool(pages)
-        if pages:
-            return pages, ""
-        return [], "tesseract OCR 未产出文本"
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    return [], "failed", "未找到可用的 PDF 文本提取工具（pdftotext / pymupdf / pypdf 均不可用）"
 
 
 def _as_int(v):
@@ -343,22 +309,6 @@ def main():
                         for f in os.listdir(cand)):
                     figures_dir = os.path.abspath(cand)
                     break
-
-    # ---- 模板兜底：输入未给模板时，从内置空白 16:9 模板资产物化一个可用模板（并如实记录） ----
-    if not template:
-        asset = os.path.join(HERE, "..", "assets", "default_template.json")
-        if os.path.isfile(asset):
-            try:
-                import zipfile as _zip
-                obj = json.load(open(asset, encoding="utf-8"))
-                tpl_path = os.path.join(work, "_fallback_template.pptx")
-                with _zip.ZipFile(tpl_path, "w", _zip.ZIP_DEFLATED) as zout:
-                    for name, data in (obj.get("parts") or {}).items():
-                        zout.writestr(name, data.encode("utf-8") if isinstance(data, str) else data)
-                template = tpl_path
-                warnings.append("输入未提供模板：已用内置空白 16:9 模板兜底（版式/主题为中性默认，非组织方模板）")
-            except Exception as e:  # noqa: BLE001
-                warnings.append(f"模板兜底失败: {e}")
 
     # ---- 模板事实 ----
     tpl_info = {"available": False, "error": "未找到模板 pptx"}

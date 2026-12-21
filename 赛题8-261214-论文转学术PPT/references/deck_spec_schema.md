@@ -1,7 +1,9 @@
 # deck_spec.json 字段与改写规则
 
 `deck_spec.json` 是"论文 → 幻灯片"的唯一内容输入，位于 `work/deck_spec.json`。`draft_spec.py` 生成草稿，
-**Agent 审阅改写后** 由 `build_deck.py` 读取。结构示意见 `assets/evidence_schema.json`，最小示例见 `assets/example_spec.json`。
+Agent 通过 `work/narrative.json` 改写（只填 title/claim/bullets/notes，`apply_narrative.py` 合并回 spec）后由 `build_deck.py` 读取；
+也可直接编辑 `deck_spec.json`（改页数/加页/改 role/figure 时必须走这里）。
+结构示意见 `assets/evidence_schema.json`，最小示例见 `assets/example_spec.json`，改写写法见 `narrative_writing.md`。
 
 ## 顶层
 
@@ -18,13 +20,12 @@
 | 字段 | 必填 | 说明 |
 |-|-|-|
 | `slide` | 是 | 1 起始页序；`build_deck.py` 按数组顺序输出 |
-| `role` | 建议 | `title/background/question/methods/schematic/results_structure/results_optical/results_performance/results_mechanism/results_stability/results_other/data_table/data_summary/limitations/conclusion`；写入 slide_plan 与备注模板 |
+| `role` | 建议 | `title/background/question/methods/schematic/results_structure/results_optical/results_performance/results_mechanism/results_stability/results_other/data_summary/limitations/conclusion`；写入 slide_plan 与备注模板 |
 | `layout` | 否 | 模板版式名，默认封面 `Title Slide`、内容页 `Title and Content` |
 | `title` | 是 | 一句话主张；图页建议 `Fig. N｜<结论短语>`；≤约 45 中文字，标题字号自动 30→26pt |
 | `subtitle` | 仅封面 | 作者 · 单位 · 时长 |
 | `bullets` | 内容页 | ≤4 条（备查页 ≤5）；每条 ≤ 约 45 中文字或 90 混合字符；**保留全部数字/单位/图表编号** |
-| `figures` | 图页 | `[{"ref":"Fig. 1","path":"work/figures/fig01_data.png","caption":"...","type":"data"}]`；`path` 必须真实存在；**每页 1–2 张**（2 张时自动上下或并排等比排版，无正文页并排） |
-| `table` | 表格页 | `{"ref":"Table 1","caption":"...","columns":["Sample","Band gap (eV)"],"rows":[["TiO2","3.18"]]}`；`build_deck` 渲染为原生可编辑 PPT 表格（列宽/字号自适应，放不下从尾部截断并告警）；`data_table` 页通常无 bullets |
+| `figures` | 图页 | `[{"ref":"Fig. 1","path":"work/figures/fig01_data.png","caption":"...","type":"data"}]`；`path` 必须真实存在；每页 1 张主图 |
 | `notes` | 是 | 讲稿：过渡 + 强调点 + 可能追问的补充证据；≥8 字；不得复述页面文字（Jaccard < 0.55） |
 | `claim` | 是 | 本页一句话结论，写入 `slide_plan[].claim` |
 | `evidence` | 是 | 论文定位，如 `Fig. 1, Table 1, Section 3.1, p.2` 或 `Abstract, p.1` |
@@ -40,8 +41,6 @@
 6. **示意图**：`type=schematic` 的图，标题或要点必须出现"示意图（非实验数据/不按比例）"。
 7. **页数**：超过 `meta.slide_limit` 时按"备查页 → 示意图页 → 合并相邻结果页"顺序裁剪，保留九要素主线页。
 8. **不新增页**：除非自检显示缺主线要素；新增页也要给 `claim/evidence/notes` 并确保关键数值与引用完整。
-9. **表格页**：`data_table` 的 `table.columns/rows` 必须逐字取自论文表格（不改数字/单位）；不要为了放满而编造数据。
-10. **二轮清理**：改完可跑 `polish_spec.py`（run_pipeline 会自动执行）——只做去省略号/去重/限定语/行列裁剪，不改事实。
 
 ## 最小示例（单个内容页，示意）
 
@@ -62,3 +61,13 @@
   "evidence": "Fig. 4, Table 2, Section 3.3, p.3"
 }
 ```
+
+
+## narrative.json 与 deck_spec.json 的关系
+
+- `narrative.json`（`apply_narrative.py --init` 生成）每页有 `slide/role/evidence/figures/keep_numbers/draft`（只读提示）
+  与 `title/claim/bullets/notes`（可写）。填写非空字段 → 覆盖 spec 对应页的字段；空字段沿用草稿。
+- 不改 `role/layout/figures/evidence/subtitle`；`bullets` 超过上限会被截到上限并告警（`data_summary`/`data_table` 上限 +1）。
+- `keep_numbers` 是草稿上屏的小数/百分数；改写后丢失会出现在 `narrative_report.json.missing_key_numbers` / `dropped_numbers`，
+  且 `check_deck.key_numbers`（critical，覆盖 1.0）会失败并让 `result.status=partial`。
+- zh 任务页面中文占比（标题+要点，`cjk/(cjk+1.6*latin_words)`）需 ≥ `zh_min_ratio`(0.35)，否则 `language_style` critical 失败。

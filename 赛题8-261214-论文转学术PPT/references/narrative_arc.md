@@ -14,7 +14,7 @@
 | 局限 | `limitations` | 规模、稳定性时长、量子产率、模型简化、检测限 | 只写"还有不足"的空话 |
 | 结论 | `conclusion` | 性能—结构—机理闭环 + 未来方向 | 重复结果页数字而无收束 |
 
-可选页：`schematic`（研究思路示意图，必须标注示意/非实验数据）、`data_table`（论文表格原生表格页，列/行取自原文）、`data_summary`（关键数值备查）、
+可选页：`schematic`（研究思路示意图，必须标注示意/非实验数据）、`data_summary`（关键数据备查）、
 `results_optical` / `results_stability`（若论文有独立证据链，建议各占一页）。
 
 ## 2. 页序模板（20 分钟 / ≤14 页）
@@ -60,3 +60,8 @@
 - 备查页：不主动念，被追问再翻。
 
 写 notes 时避免与页面相同的措辞堆叠（数字最多出现 1 次且只在必要时）；`check_deck.py` 用 Jaccard<0.55 校验。
+
+
+## 落地写法
+
+把本文件的角色提示落到 `work/narrative.json`（每页 title/claim/bullets/notes）时，逐字段写法、好/差对照与常见错误见 `narrative_writing.md`。

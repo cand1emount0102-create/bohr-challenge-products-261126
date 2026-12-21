@@ -10,14 +10,12 @@ from __future__ import annotations
 
 import argparse
 import glob
-import html
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -109,122 +107,6 @@ def extract_pdfimages(paper, figures, work):
     return res, "; ".join(warns)
 
 
-def _bbox_words(paper, page):
-    """pdftotext -bbox 解析：返回 (page_w, page_h, [(x0,y0,x1,y1,text), ...])（单位 pt）。"""
-    rc, out, err = run(["pdftotext", "-bbox", "-enc", "UTF-8", "-f", str(page), "-l", str(page), paper, "-"])
-    if rc != 0 or not out:
-        return 0.0, 0.0, []
-    m = re.search(r'<page width="([0-9.]+)" height="([0-9.]+)"', out)
-    if not m:
-        return 0.0, 0.0, []
-    W, H = float(m.group(1)), float(m.group(2))
-    words = []
-    for wm in re.finditer(r'<word xMin="([0-9.\-]+)" yMin="([0-9.\-]+)" xMax="([0-9.\-]+)" yMax="([0-9.\-]+)">(.*?)</word>', out, re.S):
-        words.append((float(wm.group(1)), float(wm.group(2)), float(wm.group(3)), float(wm.group(4)),
-                      html.unescape(wm.group(5)).strip()))
-    return W, H, words
-
-
-def crop_figures_from_pages(paper, figures_missing, work):
-    """矢量图/无嵌入位图兜底：按 pdftotext -bbox 版面坐标，裁切题注上方图区并用 pdftoppm 渲染。"""
-    if not (shutil.which("pdftoppm") and shutil.which("pdftotext")):
-        return {}, "缺少 pdftoppm/pdftotext，无法裁切页面图区"
-    by_page = {}
-    for f in figures_missing:
-        by_page.setdefault(int(f.get("page") or 1), []).append(f)
-    res, notes = {}, []
-    dpi = 140
-    for page, figs in sorted(by_page.items()):
-        W, H, words = _bbox_words(paper, page)
-        if not words or W <= 0 or H <= 0:
-            notes.append(f"p{page} 无版面坐标，无法裁切")
-            continue
-        # 行聚合（yMin 容差 2.2pt）
-        words_sorted = sorted(words, key=lambda w: (w[1], w[0]))
-        lines = []
-        for w in words_sorted:
-            if lines and abs(w[1] - lines[-1][0]) <= 2.2:
-                ln = lines[-1]
-                ln[1] = min(ln[1], w[0]); ln[2] = max(ln[2], w[2]); ln[3] = max(ln[3], w[3])
-                ln[4].append(w[4])
-            else:
-                lines.append([w[1], w[0], w[2], w[3], [w[4]]])
-        parsed_lines = []
-        for y0, x0, x1, y1, toks in lines:
-            txt = " ".join(toks)
-            parsed_lines.append({"y0": y0, "y1": y1, "x0": x0, "x1": x1, "txt": txt,
-                                 "chars": len(txt.replace(" ", "")), "n": len(toks)})
-        for f in figs:
-            num = int(f.get("number") or 0)
-            # 题注行识别：行首必须是 Figure N / Fig. N / 图 N，避免把正文里的 As shown in Figure 1 误当题注
-            cap_line = None
-            # 严格题注行：Figure N 后紧跟冒号/句点/竖线/破折号（排除正文折行后以 "Figure 1," 开头的引用句）
-            pat_strict = r"^\s*(?:figure|fig\.?)\s*" + str(num) + r"\s*[:：.|–—-]"
-            pat_cn_strict = r"^\s*图\s*" + str(num) + r"\s*[:：.|–—-]"
-            pat_cn = r"^\s*图\s*" + str(num) + r"\b"
-            for ln in parsed_lines:
-                if re.match(pat_strict, ln["txt"], re.I) or re.match(pat_cn_strict, ln["txt"]) \
-                        or re.match(pat_cn, ln["txt"]):
-                    cap_line = ln
-                    break
-            if cap_line is None:
-                for ln in parsed_lines:
-                    if re.match(r"^\s*(?:figure|fig\.?)\s*" + str(num) + r"\b", ln["txt"], re.I):
-                        cap_line = ln
-                        break
-            if cap_line is None:
-                pat3 = r"(?:figure|fig\.?)\s*" + str(num) + r"\s*[:：.]"
-                for ln in parsed_lines:
-                    if re.search(pat3, ln["txt"], re.I):
-                        cap_line = ln
-                        break
-            if cap_line is None:
-                notes.append(f"p{page} {f.get('ref')} 未在版面文本中定位题注行")
-                continue
-            y_cap = cap_line["y0"]
-            dense = [ln for ln in parsed_lines
-                     if ln["y1"] < y_cap - 3 and ln["y0"] > 0.06 * H and ln["y0"] < y_cap - 0.08 * H
-                     and (ln["chars"] >= 55 or ln["n"] >= 9)]
-            start_y = max([ln["y1"] for ln in dense], default=0.06 * H) + 3.0
-            start_y = max(start_y, 0.06 * H)
-            if y_cap - start_y < 0.10 * H:
-                start_y = max(0.06 * H, y_cap - 0.38 * H)
-            end_y = max(start_y + 0.05 * H, y_cap - 2.0)
-            x0 = 0.035 * W
-            x1 = 0.965 * W
-            if end_y - start_y < 0.06 * H:
-                start_y, end_y = 0.06 * H, min(H * 0.94, y_cap)
-            sc = dpi / 72.0
-            px = int(max(0, x0 * sc)); py = int(max(0, start_y * sc))
-            pw = int(min(W * sc - px, (x1 - x0) * sc)); ph = int(min(H * sc - py, (end_y - start_y) * sc))
-            if pw < 120 or ph < 80:
-                notes.append(f"p{page} {f.get('ref')} 裁切区过小（{pw}x{ph}），跳过")
-                continue
-            tmp = tempfile.mkdtemp(prefix="q8crop_")
-            local_pdf = os.path.join(tmp, "paper.pdf")
-            try:
-                shutil.copyfile(paper, local_pdf)
-                prefix = os.path.join(tmp, f"crop_p{page}_{num}")
-                rc, out, err = run(["pdftoppm", "-png", "-r", str(dpi), "-f", str(page), "-l", str(page),
-                                    "-x", str(px), "-y", str(py), "-W", str(pw), "-H", str(ph),
-                                    local_pdf, prefix], timeout=120)
-                files = sorted(glob.glob(prefix + "*.png"))
-                if rc != 0 or not files:
-                    notes.append(f"p{page} {f.get('ref')} pdftoppm 裁切失败: {err[:80]}")
-                    continue
-                keep = os.path.join(work, "_imgs", f"crop_p{page}_{num}.png")
-                os.makedirs(os.path.dirname(keep), exist_ok=True)
-                shutil.copyfile(files[0], keep)
-                res[f["ref"]] = {"file": keep, "page": page, "method": "page_crop_bbox",
-                                 "crop_px": [px, py, pw, ph], "dpi": dpi}
-                notes.append(f"p{page} {f.get('ref')} 无嵌入位图/尺寸不足，按版面坐标裁切图区（矢量图兜底）")
-            except Exception as e:  # noqa: BLE001
-                notes.append(f"p{page} {f.get('ref')} 裁切异常: {e}")
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-    return res, "; ".join(notes)
-
-
 SYN = {
     "schematic": ("schematic", "scheme", "illustration", "synthesis", "fig1"),
     "structure": ("structure", "exafs", "xps", "xrd", "sem", "tem", "spectr", "fig2"),
@@ -288,41 +170,19 @@ def main():
     os.makedirs(outdir, exist_ok=True)
     warnings = []
     found, method = {}, "none"
-    if paper.lower().endswith(".pdf") and figures:
-        if shutil.which("pdfimages"):
-            got, note = extract_pdfimages(paper, figures, work)
-            # 过滤尺寸过小的“图标/装饰图”，交由版面裁切兜底
-            for k, v in got.items():
-                try:
-                    dims = pptx_lite.image_dims(open(v["file"], "rb").read())
-                except OSError:
-                    dims = None
-                if dims and dims[0] >= 120 and dims[1] >= 80:
-                    found[k] = v
-                else:
-                    warnings.append(f"{k} 位图尺寸过小 {dims}，改走页面图区裁切")
-            method = "pdfimages"
-            if note:
-                warnings.append(note)
-        missing = [f for f in figures if f["ref"] not in found]
-        if missing and shutil.which("pdftoppm") and shutil.which("pdftotext"):
-            crops, cnote = crop_figures_from_pages(paper, missing, work)
-            for k, v in crops.items():
-                found[k] = v
-            if crops:
-                method = (method + "+page_crop") if method != "none" else "page_crop_bbox"
-            if cnote:
-                warnings.append(cnote)
-        # 剩余仍缺：若给了 figures_dir，用文件名模糊匹配兜底（并明确 method）
-        still = [f for f in figures if f["ref"] not in found]
-        if still and figdir and os.path.isdir(figdir):
-            fb, fnote = fuzzy_match(still, figdir)
+    if paper.lower().endswith(".pdf") and shutil.which("pdfimages") and figures:
+        found, note = extract_pdfimages(paper, figures, work)
+        method = "pdfimages"
+        if note:
+            warnings.append(note)
+        if len(found) < max(1, len(figures) // 2):
+            warnings.append("pdfimages 对齐率不足一半，尝试 figures_dir 兜底补齐")
+            fb, fnote = fuzzy_match([f for f in figures if f["ref"] not in found], figdir)
             for k, v in fb.items():
                 found[k] = v
-            if fb:
-                method = (method + "+figures_dir") if method != "none" else "figures_dir_fuzzy"
             if fnote:
                 warnings.append(fnote)
+            method = "pdfimages+figures_dir" if found else "figures_dir"
     else:
         if figures:
             found, fnote = fuzzy_match(figures, figdir)

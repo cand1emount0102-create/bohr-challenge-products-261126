@@ -127,7 +127,7 @@ def main():
                         f"<{cfg.get('notes_jaccard_max', 0.55)}", f"复述页: {notes_rep}",
                         not notes_rep))
 
-    # ---- 主线要素（通用结构判据，不绑定具体论文领域） ----
+    # ---- 主线要素（通用结构判据：角色 + 证据 + 数值，不绑定具体论文领域） ----
     slides_text = deck.get("all_text", "") if deck.get("valid") else ""
     plan = [{"slide": s.get("slide", i + 1), "title": s.get("title", ""), "claim": s.get("claim", ""),
              "role": s.get("role", ""), "evidence": s.get("evidence", "")} for i, s in enumerate(slides_spec)]
@@ -160,14 +160,12 @@ def main():
         if key == "results" or "result" in key or "结果" in k:
             return (len(res_roles) >= 1 and bool(re.search(r"(?i)(fig|figure|图|table|表)", content_text))
                     and bool(re.search(r"\d+(?:\.\d+)?%?", slides_text)))
-        if key == "limitations" or "limitation" in key or "局限" in k or "uncertainty" in key:
+        if key == "limitations" or "limitation" in key or "局限" in k or "uncertainty" in k:
             return "limitations" in role_set or _has_any(["局限", "limitation", "不足", "future work", "展望", "未验证"])
         if key == "conclusion" or "conclusion" in key or "结论" in k or "summary" in key:
             return "conclusion" in role_set or _has_any(["结论", "conclusion", "summary", "总结", "in summary", "总之"])
         # 自定义要素：用关键词∩版面文本做弱检查；不可机器判定时不误杀
         toks = [t for t in re.split(r"[^\w\u4e00-\u9fff]+", str(el)) if len(t) >= 2]
-        if toks and any(t.lower() in low for t in toks):
-            return True
         return True if not toks else any(t.lower() in low for t in toks)
 
     req = const.get("required_elements") or ["title", "background gap", "research question", "methods",
@@ -209,8 +207,8 @@ def main():
             key_nums.append(n)
     miss_nums = [n["value"] for n in key_nums if not pl.number_present(slides_text, n["value"])]
     ratio = (len(key_nums) - len(miss_nums)) / len(key_nums) if key_nums else 1.0
-    checks.append(check("key_numbers", "关键数值（小数/百分数）覆盖主要结果", f">={cfg.get('key_number_coverage_min', 0.85)}",
-                        f"{len(key_nums) - len(miss_nums)}/{len(key_nums)}", ratio >= float(cfg.get("key_number_coverage_min", 0.85)),
+    checks.append(check("key_numbers", "关键数值（小数/百分数）全部上屏", f">={cfg.get('key_number_coverage_min', 1.0)}",
+                        f"{len(key_nums) - len(miss_nums)}/{len(key_nums)}", ratio >= float(cfg.get("key_number_coverage_min", 1.0)),
                         f"缺: {miss_nums}", True))
 
     # ---- 可疑数值（论文里没有的数） ----
@@ -246,8 +244,8 @@ def main():
                         f"cited={len(cited & existing)}/{len(need_refs)}, fabricated={fab}",
                         not fab, f"编造: {fab}", True))
     checks.append(check("refs_coverage", "论文图表被引用覆盖（受页数上限约束）",
-                        f">={cfg.get('refs_coverage_min', 0.6)}", round(ref_cov, 2),
-                        ref_cov >= float(cfg.get("refs_coverage_min", 0.6)),
+                        f">={cfg.get('refs_coverage_min', 0.8)}", round(ref_cov, 2),
+                        ref_cov >= float(cfg.get("refs_coverage_min", 0.8)),
                         f"未引（可为页数上限裁剪）: {sorted(set(need_refs) - cited)[:8]}"))
 
     # ---- 证据映射 / 计划 ----
@@ -282,26 +280,31 @@ def main():
                         f"{slides_n - len(wrong_ref_pages)}/{slides_n}", not wrong_ref_pages,
                         f"evidence 引了但本页未出现: {wrong_ref_pages[:4]}"))
 
-    # ---- 示意图标注 ----
-    sch_refs_all = [f["ref"] for f in (ana.get("figures") or []) if f.get("type") == "schematic"]
+    # ---- 示意图标注（仅当页面真的引用了示意图编号时要求同页出现限定词） ----
+    sch_refs = [f["ref"] for f in (ana.get("figures") or []) if f.get("type") == "schematic"]
     qual_kw = ("示意", "schematic", "not to scale", "非实验", "模型", "model")
-    cited_sch = [r for r in sch_refs_all if re.search(
-        r"(?<![A-Za-z])" + re.escape(r).replace(r"\ ", r"\s*") + r"(?!\d)", content_text, re.I)]
-    unqualified = [r for r in cited_sch if not any(k in content_text.lower() for k in qual_kw)]
-    # 仅当页面引用了示意图编号时才要求同页/同文出现限定词；未引用示意图不误杀
-    cited_txt = " ".join(
-        (str(s.get("title") or "") + " " + " ".join(s.get("bullets") or []) + " " + str(s.get("claim") or ""))
-        for s in slides_spec
-        if any(re.search(r"(?<![A-Za-z])" + re.escape(r) + r"(?!\d)", str(s.get("title") or "") + " " +
-                         " ".join(s.get("bullets") or []) + " " + str(s.get("claim") or ""), re.I) for r in cited_sch))
-    if cited_sch:
-        f_ok = any(k in cited_txt.lower() for k in qual_kw)
-        checks.append(check("schematic_qualified", "示意图注明示意/模型性质", "0 未标注",
-                            len(unqualified), f_ok,
-                            f"cited_schematic={cited_sch}; qualifier_found={f_ok}; keywords={[k for k in qual_kw if k in cited_txt.lower()]}"))
+    cited_pages = []
+    for i, s in enumerate(slides_spec, 1):
+        txt = (str(s.get("title") or "") + " " + " ".join(s.get("bullets") or []) + " " +
+               str(s.get("claim") or "") + " " + " ".join(f.get("type", "") for f in (s.get("figures") or [])))
+        refs = [r for r in sch_refs if re.search(
+            r"(?<![A-Za-z])" + re.escape(r).replace(r"\ ", r"\s*") + r"(?!\d)", txt, re.I)]
+        if refs:
+            cited_pages.append((i, refs, txt))
+    if sch_refs:
+        unqualified = []
+        for i, refs, txt in cited_pages:
+            lowp = txt.lower()
+            is_sch_page = any(f.get("type") == "schematic" for f in (slides_spec[i - 1].get("figures") or []))
+            if (is_sch_page or refs) and not any(k in lowp for k in qual_kw):
+                unqualified.append((i, refs))
+        checks.append(check("schematic_qualified", "示意图注明示意/模型性质（引用示意图的页需含限定词）",
+                            "0 未标注", len(unqualified), not unqualified,
+                            f"schematic_in_paper={sch_refs}; cited_pages={[c[0] for c in cited_pages]}; "
+                            f"unqualified={unqualified[:4]}"))
     else:
-        checks.append(check("schematic_qualified", "未引用示意图时不强制示意限定词", "n/a",
-                            "no_cited_schematic", True, f"schematic_in_paper={sch_refs_all}"))
+        checks.append(check("schematic_qualified", "论文未识别到示意图时不强制示意限定词", "n/a",
+                            "no_schematic", True, "无 schematic 图表"))
 
     # ---- 图片 ----
     media = deck.get("media", {})
@@ -322,25 +325,8 @@ def main():
         pages = rl.get("pdf_pages", 0)
         checks.append(check("preview_pages", "渲染 PDF 页数与幻灯片一致", slides_n, pages,
                             pages == slides_n, f"backend={rl.get('backend')} status={rl.get('status')}"))
-    # ---- 原生表格（若 spec 声明） ----
-    tbl_slides = [(i, s) for i, s in enumerate(slides_spec, 1) if isinstance(s.get("table"), dict) and s["table"].get("rows")]
-    if tbl_slides:
-        ok_tbl, det_tbl = 0, []
-        for i, s in tbl_slides:
-            ds = slides[i - 1] if i - 1 < len(slides) else {}
-            gfs = [sh for sh in ds.get("shapes", []) if sh.get("kind") == "table"]
-            cells = " ".join(sh.get("text", "") for sh in gfs)
-            want_vals = [str(c) for r in s["table"].get("rows") or [] for c in r]
-            got_ratio = sum(1 for v in want_vals if v and v in cells) / max(1, len([v for v in want_vals if v]))
-            if gfs and got_ratio >= 0.8:
-                ok_tbl += 1
-            else:
-                det_tbl.append((i, len(gfs), round(got_ratio, 2)))
-        checks.append(check("native_table", "论文表格以原生可编辑表格呈现（非仅文字罗列）",
-                            f"{len(tbl_slides)}/{len(tbl_slides)}", f"{ok_tbl}/{len(tbl_slides)}",
-                            ok_tbl == len(tbl_slides), f"异常: {det_tbl}"))
 
-    # ---- 语言风格（仅提示，不改变 status） ----
+    # ---- 语言风格（zh 任务：页面以中文为主；critical —— 迫使 Agent 完成 narrative 改写） ----
     lang = str(const.get("language") or "zh-CN").lower()
     if lang.startswith("zh"):
         sample = " ".join(str(s.get("title") or "") + " " + " ".join(s.get("bullets") or [])
@@ -348,10 +334,11 @@ def main():
         cjk = len(re.findall(r"[\u4e00-\u9fff]", sample))
         latin_words = len(re.findall(r"[A-Za-z]{3,}", sample))
         ratio_zh = cjk / max(1, cjk + latin_words * 1.6)
-        checks.append(check("language_style", "zh-CN 任务：页面以中文表述为主（保留术语/单位英文）",
-                            f">={cfg.get('zh_min_ratio', 0.35)}", round(ratio_zh, 2), ratio_zh >= float(cfg.get("zh_min_ratio", 0.35)),
-                            f"cjk={cjk}, latin_words={latin_words}；未达标请在 Step 4 改写要点为中文"))
-
+        zh_min = float(cfg.get("zh_min_ratio", 0.35))
+        checks.append(check("language_style", "zh 任务页面以中文表述为主（保留术语/单位/英文缩写）",
+                            f">={zh_min}", round(ratio_zh, 2), ratio_zh >= zh_min,
+                            f"cjk={cjk}, latin_words={latin_words}；修法：打开 work/narrative.json 把各页英文要点改写为中文"
+                            f"（保留 keep_numbers 与术语/单位），再重跑 run_pipeline.py", True))
     # ---- 小结 ----
     total = len(checks)
     passed = sum(1 for c in checks if c["pass"])
