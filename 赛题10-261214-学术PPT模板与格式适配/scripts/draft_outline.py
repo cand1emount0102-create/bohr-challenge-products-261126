@@ -129,22 +129,23 @@ def concise_figure_title(ref: str, cap: str, is_schematic: bool = False,
     """
     full = clean_text(cap or "")
     head = re.split(r"(?<=[a-z])\.\s|\(a\)", full)[0]
-    if str(lang).lower().startswith("zh"):
-        best, best_score = None, 0
-        for kws, label in FIG_LABELS:
-            score = sum(2 for k in kws if k in head.lower()) + \
-                sum(1 for k in kws if k in full.lower())
-            if score > best_score:
-                best, best_score = label, score
-        if best:
-            if is_schematic and "示意" not in best:
-                best += "示意"
-            return f"{ref} {best}"
+    is_zh = str(lang).lower().startswith("zh")
+    labels = FIG_LABELS if is_zh else FIG_LABELS_EN
+    best, best_score = None, 0
+    for kws, label in labels:
+        score = sum(2 for k in kws if k in head.lower()) + \
+            sum(1 for k in kws if k in full.lower())
+        if score > best_score:
+            best, best_score = label, score
+    if best:
+        if is_schematic and is_zh and "示意" not in best:
+            best += "示意"
+        return f"{ref} {best}"
     t = short_title(cap, max_len)
     return f"{ref} {t}"
 
 
-def match_figure_file(caption: str, files: list) -> str | None:
+def match_figure_file(caption: str, files: list, num: int | None = None) -> str | None:
     """按题注语义匹配素材文件名：文件命名与论文图号未必同序，按内容关键词打分。"""
     groups = {
         "schematic": ("schematic", "illustration", "synthesis", "workflow", "diagram", "示意图", "合成"),
@@ -174,7 +175,17 @@ def match_figure_file(caption: str, files: list) -> str | None:
                 s += 0.5
         if s > best_s:
             best, best_s = f, s
-    return best
+    if best is not None and best_s > 0:
+        return best
+    # 语义未命中：按题注图号匹配常见命名（fig3.png / figure_3.png / Fig-03.jpg）
+    if num is not None:
+        for f in files:
+            stem = os.path.splitext(os.path.basename(f))[0].lower()
+            if re.search(rf"(?:fig(?:ure)?)[_\- ]?0*{num}(?!\d)", stem):
+                return f
+        if 0 <= num - 1 < len(files):
+            return files[num - 1]
+    return None
 
 
 def parse_table_rows(sec_pages: list, table: dict) -> list:
@@ -220,9 +231,70 @@ NOTES = {
     "方法": "这一页只讲清技术路线和关键处理条件，细节等提问时再补；重点说明每一步为什么必要，并提示对应参数汇总表的位置，避免把步骤念成流水账。",
     "结果-图表": "先带着大家看图形走势或谱峰位置，再回到它支撑的那句判断；提醒听众这张证据回应的是前面留下的哪个疑问，口头补一句单位与测试条件即可。",
     "结果-参数表": "把表格当成对照证据来读，只挑变化最明显的两列做对比；强调数值来自原文表格，没有重新拟合，若被追问细节可翻回原表核对。",
+    "结果-要点": "把这一页的发现归成两三条要点，每条口头补一句证据位置；不要逐字念屏幕，留出半拍让听众跟上逻辑。",
     "局限": "主动把适用边界摆出来，比被追问更可信；逐项说明这些限制会影响哪些外推判断，哪些还需要后续验证，语气坦诚但不必自我否定。",
     "结论": "用三句话收束全篇：先给最重要的量化结论，再给一句话解释，最后指出下一步方向；留出提问时间，不要逐条念屏幕上的文字。",
 }
+
+FIG_LABELS_EN = (
+    (("schematic", "illustration", "not to scale", "synthesis route"), "Synthesis Route and Atomic Model"),
+    (("atomic dispersion", "exafs", "xps", "coordination"), "Single-Atom Dispersion"),
+    (("optical", "uv-vis", "absorption", "band gap", "carrier", "lifetime"), "Optical Absorption and Carrier Dynamics"),
+    (("performance", "yield", "selectivity", "activity", "production rate"), "Photocatalytic Performance"),
+    (("pathway", "mechanism", "free energy", "barrier", "intermediate", "dft"), "Reaction Pathway and Mechanism"),
+    (("stability", "cycling", "isotope", "labelling", "durability"), "Stability and Isotope Labelling"),
+)
+
+NOTES_EN = {
+    "封面": "Open with the title and the overall arc of the talk in one sentence, and flag that the audience is interdisciplinary; pose the central question but do not unpack the evidence yet.",
+    "背景与问题": "Start from the practical pain point, connect the phenomenon to the bottleneck as a causal chain, and leave the key question open so the next slide can pick it up naturally.",
+    "方法": "Spend this slide only on the technical route and the critical conditions; explain why each step is needed and point the audience to the parameter table instead of reading procedures aloud.",
+    "结果-图表": "Walk the audience through the trend or peak position first, then return to the single claim it supports; remind them which earlier question this evidence answers and add units or test conditions verbally.",
+    "结果-参数表": "Treat the table as comparative evidence: pick the two columns with the clearest contrast, stress that the numbers are copied from the paper rather than refitted, and be ready to point back to the original table.",
+    "结果-要点": "Group the findings into two or three takeaway points, give each point its evidence location orally, and avoid reading the slide text verbatim.",
+    "局限": "State the boundaries proactively; explain which extrapolations each limitation affects and what still needs verification, in an honest but confident tone.",
+    "结论": "Close in three sentences: the most important quantitative result, one sentence explaining it, and the next step; then leave time for questions.",
+}
+
+LANG_PACK = {
+    "zh": {
+        "cover_tag": "组会汇报", "sep": "；", "join": ("（", "）"), "colon": "：",
+        "roles": {"cover": "封面", "bg": "背景与问题", "method": "方法", "fig": "结果-图表",
+                  "table": "结果-参数表", "find": "结果-要点", "limits": "局限", "concl": "结论"},
+        "titles": {"bg": "研究背景与科学问题", "method": "材料制备与表征方法",
+                   "table": "关键参数汇总", "find": "主要发现（原文摘录）",
+                   "limits": "局限与不确定性", "concl": "结论与展望"},
+        "q_prefix": "研究问题：", "method_prefix": "方法路线：", "method_fallback": "见原文方法节",
+        "table_claim": "表格关键参数与对照样品对比（原始数值照录）",
+        "table_fallback": "表格摘录",
+        "limits_claim": "研究边界需如实说明",
+        "limits_fallback": ["原文未单列局限章节；跨样本外推与长期稳定性仍需核实"],
+        "concl_claim": "结论与展望",
+        "schematic_note": "示意图：仅说明合成路线与原子构型，不作为实验测量数据解读",
+        "notes": NOTES,
+    },
+    "en": {
+        "cover_tag": "Group Meeting", "sep": "; ", "join": (" (", ")"), "colon": ": ",
+        "roles": {"cover": "Cover", "bg": "Background", "method": "Methods", "fig": "Result-Figure",
+                  "table": "Result-Table", "find": "Result-Findings", "limits": "Limitations", "concl": "Conclusion"},
+        "titles": {"bg": "Research Background and Question", "method": "Materials and Methods",
+                   "table": "Key Parameters", "find": "Main Findings (Excerpts)",
+                   "limits": "Limitations and Uncertainty", "concl": "Conclusions and Outlook"},
+        "q_prefix": "Research question: ", "method_prefix": "Method route: ",
+        "method_fallback": "see Methods section",
+        "table_claim": "Key parameters compared across samples (values copied from the paper)",
+        "table_fallback": "table excerpt",
+        "limits_claim": "Scope boundaries stated explicitly",
+        "limits_fallback": ["The paper has no dedicated limitations section; extrapolation and long-term stability still need verification."],
+        "concl_claim": "Conclusions and Outlook",
+        "schematic_note": "Schematic only: illustrates the synthesis route and atomic model; not an experimental measurement.",
+        "notes": NOTES_EN,
+    },
+}
+
+
+def lang_pack(lang: str) -> dict:
+    return LANG_PACK["en"] if str(lang or "").lower().startswith("en") else LANG_PACK["zh"]
 
 
 def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
@@ -232,6 +304,8 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
     authors = clean_text(struct.get("authors") or "")
     lang = constraints.get("language", "zh-CN")
     slide_limit = int(constraints.get("slide_limit") or 14)
+    P = lang_pack(lang)
+    R, T = P["roles"], P["titles"]
 
     def find_sec(*kws):
         for s in sections:
@@ -284,16 +358,16 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
     # 1) 封面
     subtitle = " · ".join(x for x in [authors, clean_text(struct.get("affiliation", "")) or
                                       ("Lihua University" if pages and "Lihua" in pages[0] else ""),
-                                      "组会汇报"] if x)
+                                      P["cover_tag"]] if x)
     slides.append({
-        "role": "封面", "layout": "cover",
+        "role": R["cover"], "layout": "cover",
         "title": title,
         "subtitle": subtitle,
         "claim": short_title(title, 90),
         "bullets": [],
         "figure": None,
         "evidence": {"locator": "Title, p.1", "quote": title[:90]},
-        "notes": NOTES["封面"],
+        "notes": P["notes"]["封面"],
     })
 
     # 2) 背景与科学问题
@@ -302,17 +376,17 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
     bg = pick_sentences([s for s in intro_sents if s != q], 3)
     bg = [bullet_fit(s) for s in bg][:2]
     if q:
-        bg.append(bullet_fit("研究问题：" + clean_text(q), 230))
+        bg.append(bullet_fit(P["q_prefix"] + clean_text(q), 230))
     bg = bg[:4]
-    claim2 = bullet_fit(clean_text(q) if q else (bg[0] if bg else "研究背景与问题"), 120)
+    claim2 = bullet_fit(clean_text(q) if q else (bg[0] if bg else T["bg"]), 120)
     slides.append({
-        "role": "背景与问题", "layout": "content",
-        "title": "研究背景与科学问题",
+        "role": R["bg"], "layout": "content",
+        "title": T["bg"],
         "claim": claim2,
         "bullets": bg,
         "figure": None,
         "evidence": {"locator": locator(intro, q or (bg[0] if bg else "")), "quote": claim2[:100]},
-        "notes": NOTES["背景与问题"],
+        "notes": P["notes"]["背景与问题"],
     })
 
     # 3) 方法（原文无独立方法节时：用引言/摘要末尾的步骤性句子兜底，并保留定位）
@@ -337,13 +411,13 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
         m_pick = pick_sentences(method_sents, 4)
     m_bullets = [bullet_fit(s) for s in m_pick[:5]]
     slides.append({
-        "role": "方法", "layout": "content",
-        "title": "材料制备与表征方法",
-        "claim": "方法路线：" + bullet_fit(m_bullets[0] if m_bullets else "见原文方法节", 90),
+        "role": R["method"], "layout": "content",
+        "title": T["method"],
+        "claim": P["method_prefix"] + bullet_fit(m_bullets[0] if m_bullets else P["method_fallback"], 90),
         "bullets": m_bullets,
         "figure": None,
         "evidence": {"locator": locator(methods, m_bullets[0] if m_bullets else ""), "quote": ""},
-        "notes": NOTES["方法"],
+        "notes": P["notes"]["方法"],
     })
 
     # 4) 结果页（按论文图题注逐图一页）
@@ -377,7 +451,7 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
                 if len(picked) >= 3:
                     break
         else:
-            picked = [bullet_fit(cap, 190), "示意图：仅说明合成路线与原子构型，不作为实验测量数据解读"]
+            picked = [bullet_fit(cap, 190), P["schematic_note"]]
         for b in picked:
             used_bullets.add(b)
         # 结果页优先挂到对应 3.x 小节
@@ -390,14 +464,14 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
             if any(k in (rs.get("title") or "").lower() for k in keys[:3]):
                 sec = rs
                 break
-        fpath = match_figure_file(cap, img_files)
+        fpath = match_figure_file(cap, img_files, num)
         title_fig = concise_figure_title(ref, cap, is_schematic, lang)
         loc = f"{ref}, p.{fg.get('page', 1)}"
         if sec.get("id"):
             loc += f", Section {sec['id']} {sec.get('title', '')}"
         loc += f", caption: \"{cap[:80]}\""
         fig_slides.append({
-            "role": "结果-图表", "layout": "figure",
+            "role": R["fig"], "layout": "figure",
             "title": title_fig,
             "claim": bullet_fit(picked[0] if picked else cap, 130),
             "bullets": picked[:3] if picked else [bullet_fit(cap)],
@@ -406,7 +480,7 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
             "figure_type": "schematic" if is_schematic else "data",
             "figure_caption": cap[:200],
             "evidence": {"locator": loc, "section": sec.get("title", ""), "quote": cap[:100]},
-            "notes": NOTES["结果-图表"],
+            "notes": P["notes"]["结果-图表"],
         })
     if len(fig_slides) > max_result_slides:
         fig_slides = fig_slides[:max_result_slides]
@@ -420,20 +494,20 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
         rows = parse_table_rows(pages, tb)
         t_refs.append(f"{tb['ref']} (p.{tb.get('page', 1)})")
         if rows:
-            body = "；".join(rows[:3])
-            t_bullets.append(bullet_fit(f"{tb['ref']}：{body}", 280))
+            body = P["sep"].join(rows[:3])
+            t_bullets.append(bullet_fit(f"{tb['ref']}{P['colon']}{body}", 280))
         else:
-            t_bullets.append(bullet_fit(f"{tb['ref']}：{short_title(tb.get('caption', ''), 110)}", 190))
+            t_bullets.append(bullet_fit(f"{tb['ref']}{P['colon']}{short_title(tb.get('caption', ''), 110)}", 190))
     if t_bullets:
         slides.append({
-            "role": "结果-参数表", "layout": "content",
-            "title": "关键参数汇总（" + " / ".join(tb["ref"] for tb in tables) + "）",
-            "claim": "表格关键参数与对照样品对比（原始数值照录）",
+            "role": R["table"], "layout": "content",
+            "title": f"{T['table']}{P['join'][0]}{' / '.join(tb['ref'] for tb in tables)}{P['join'][1]}",
+            "claim": P["table_claim"],
             "bullets": t_bullets[:4],
             "figure": None,
             "evidence": {"locator": ", ".join(t_refs) or "Table section",
                          "quote": t_bullets[0][:100] if t_bullets else ""},
-            "notes": NOTES["结果-参数表"],
+            "notes": P["notes"]["结果-参数表"],
         })
 
     # 5b) 无图表素材/结果页过少时的兜底：从结果或摘要抽一页“主要发现”，保持主线完整
@@ -443,28 +517,28 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
         if picked_find:
             sec_find = results[0] if results else (abstract or intro or {})
             slides.append({
-                "role": "结果-要点", "layout": "content",
-                "title": "主要发现（原文摘录）",
+                "role": R["find"], "layout": "content",
+                "title": T["find"],
                 "claim": bullet_fit(picked_find[0], 120),
                 "bullets": picked_find[:4],
                 "figure": None,
                 "evidence": {"locator": locator(sec_find, picked_find[0]),
                              "quote": picked_find[0][:90]},
-                "notes": NOTES["结果-图表"],
+                "notes": P["notes"]["结果-要点"],
             })
 
     # 6) 局限
     lim_sents = split_sentences(limitations.get("text", ""))
     lim_bullets = [bullet_fit(s, 200) for s in pick_sentences(lim_sents, 4)]
     slides.append({
-        "role": "局限", "layout": "content",
-        "title": "局限与不确定性",
-        "claim": bullet_fit(lim_bullets[0] if lim_bullets else "研究边界需如实说明", 120),
-        "bullets": lim_bullets or ["原文未单列局限章节；跨样本外推与长期稳定性仍需核实"],
+        "role": R["limits"], "layout": "content",
+        "title": T["limits"],
+        "claim": bullet_fit(lim_bullets[0] if lim_bullets else P["limits_claim"], 120),
+        "bullets": lim_bullets or list(P["limits_fallback"]),
         "figure": None,
         "evidence": {"locator": locator(limitations, lim_bullets[0] if lim_bullets else ""),
                      "quote": lim_bullets[0][:90] if lim_bullets else ""},
-        "notes": NOTES["局限"],
+        "notes": P["notes"]["局限"],
     })
 
     # 7) 结论
@@ -475,19 +549,19 @@ def build_outline(struct: dict, figures_dir: str, constraints: dict) -> dict:
     if not con_bullets and abs_sents:
         con_bullets = [bullet_fit(s, 200) for s in abs_sents[-3:]]
     slides.append({
-        "role": "结论", "layout": "content",
-        "title": "结论与展望",
-        "claim": bullet_fit(con_bullets[0] if con_bullets else "结论与展望", 120),
+        "role": R["concl"], "layout": "content",
+        "title": T["concl"],
+        "claim": bullet_fit(con_bullets[0] if con_bullets else P["concl_claim"], 120),
         "bullets": con_bullets,
         "figure": None,
         "evidence": {"locator": locator(conclusion, con_bullets[0] if con_bullets else ""),
                      "quote": con_bullets[0][:90] if con_bullets else ""},
-        "notes": NOTES["结论"],
+        "notes": P["notes"]["结论"],
     })
 
     # 页数上限：从尾部收敛（保留封面/背景/方法/局限/结论，删中间结果页）
     while len(slides) > slide_limit:
-        idx = next((i for i, s in enumerate(slides) if s["role"] == "结果-图表"), None)
+        idx = next((i for i, s in enumerate(slides) if s["role"] == R["fig"]), None)
         if idx is None:
             break
         slides.pop(idx)
