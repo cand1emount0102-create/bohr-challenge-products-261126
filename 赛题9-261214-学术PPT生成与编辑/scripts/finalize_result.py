@@ -21,6 +21,7 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import contract_adapter  # noqa: E402
+import pptx_lite as pl  # noqa: E402
 
 
 def load_json(p, default=None):
@@ -55,10 +56,11 @@ USAGE_TEMPLATE = """# Q9 运行说明（学术 PPT 生成与编辑）
 4. `draft_spec.py`（或 `import_deck.py`）：生成 v1 初稿 deck_spec（Agent 按受众改写要点与讲稿，不改数字/单位/引用/定位）
 5. `edit_deck.py`：按 `work/edit_plan.json`（或 `--auto`）做编辑：合并示意图页、折叠备查页、压缩方法页、受众改写；
    写 `versions/v1|v2/deck_spec.json`、`edit_log.json`（逐页 before/after/change/reason）、`version_history.json`（what/why/rollback）
-6. `build_deck.py`：在模板包上生成可编辑 pptx（标题/正文走版式占位符、图片等比、notesSlide 真实备注）
+6. `build_deck.py`：在模板包上生成可编辑 pptx（标题/正文走版式占位符、图片等比、可见图注=图号+原题注、notesSlide 真实备注）
 7. `render_preview.py`：真实渲染 PDF/PNG 预览并记录 render_log
-8. `check_deck.py`：逐项自检（模板继承/字号/越界/备注分离/主线/关键数值/图表引用/证据定位/叙事角色/版本记录/逐页 diff/回退/嵌图）
-9. `finalize_result.py`：按 `output_contract` 动态对齐 `result.json`（含 version_history/edit_log），打包说明与复跑资源
+8. `check_deck.py`：逐项自检（模板继承/字号/越界/备注分离/主线（通用判据，不绑定具体论文）/关键数值/图表引用/证据定位/叙事角色/版本记录/逐页 diff/回退/嵌图）+ 逐页审计 `per_slide`
+9. `finalize_result.py`：按 `output_contract` 动态对齐 `result.json`（含 version_history/edit_log/slide_diff/slide_gold/chart_policy/run_log），打包说明与复跑资源
+语言与学科：`constraints.language` 为 zh 或 en 时自动切换标题/标签/讲稿语言；主线判据与讲稿模板不绑定具体学科
 
 ## 复跑（确定性）
 ```bash
@@ -83,8 +85,10 @@ python "$SKILL_DIR/scripts/finalize_result.py" --work /app/work --outdir /app/ou
 `{{"case_id": "demo", "status": "success", "editable_deck": "deck.pptx", "version_history": [{{"version": "v1", "what": "…", "why": "…"}}], "edit_log": [{{"slide": 3, "before": "…", "after": "…", "reason": "…"}}]}}`
 
 ## 限制与边界
-- 不生成论文精读结论、不重绘论文插图、不润色论文写作；只负责"论文 → 可讲页级 deck + 证据映射 + 可回溯编辑"
+- 不生成论文精读结论、不自动重绘实验数据图、不润色论文写作；只负责"论文 → 可讲页级 deck + 证据映射 + 可回溯编辑"
+- 图表策略见 `chart_policy.json`：实验数据图与示意图只能引用原图；表格数值可作为重绘数据源（注明来源与单位）
 - 不杜撰数值/引用：页面数字来自论文原文；缺图时保留文字引用并写 `uncertainty`
+- 关键数值覆盖阈值与图表引用阈值可调（`assets/deck_config.json`），未覆盖项在 verification 中如实列出
 - 草稿是规则生成，受众语言改写依赖 Agent；改写不得改数字、单位、图表编号与定位
 - 版面观感与动画不在范围内；不改模板母版/主题/配色（不覆盖模板约束）
 
@@ -158,9 +162,28 @@ def main():
     previews += pngs
     missing_artifacts = [p for p in [deck_name] + previews if not os.path.isfile(os.path.join(outdir, p))]
 
-    # ---- 页级计划与证据映射 ----
-    plan, evidence = [], []
+    # ---- 页级计划与证据映射（+ 页级金标准 slide_gold）----
+    plan, evidence, gold = [], [], []
     brep_layouts = {int(x.get("slide", 0)): x.get("layout", "") for x in (brep.get("slides") or []) if x.get("layout")}
+    lang_meta = str((spec.get("meta") or {}).get("language") or (inp.get("constraints") or {}).get("language") or "zh-CN").lower()
+    dur_min = (inp.get("constraints") or {}).get("duration_minutes") or (spec.get("meta") or {}).get("duration_minutes") or 20
+
+    def _time_weight(rcode):
+        r = str(rcode or "")
+        return {"title": 0.5, "background": 1.15, "question": 0.8, "methods": 1.15, "schematic": 0.8,
+                "limitations": 0.75, "conclusion": 0.85, "data_summary": 0.6}.get(r, 1.2)
+
+    weights = [_time_weight(s.get("role")) for s in slides] or [1.0]
+    total_w = sum(weights) or 1.0
+    total_sec = int(round(float(dur_min) * 60))
+    alloc = [max(15, int(round(total_sec * w / total_w))) for w in weights]
+    ver_ps = {int(x.get("slide", 0)): x for x in (ver.get("per_slide") or []) if isinstance(x, dict)}
+    hp = ana.get("high_priority_numbers") or []
+    key_vals = []
+    for n in hp:
+        v = str(n.get("value"))
+        if ("." in v or str(n.get("unit", "")).strip() in ("%", "％")) and v not in key_vals:
+            key_vals.append(v)
     for i, s in enumerate(slides, 1):
         idx = s.get("slide", i)
         refs = sorted({r for r in _refs(s.get("evidence", ""))} | set(s.get("refs") or []) |
@@ -170,14 +193,89 @@ def main():
         ev = s.get("evidence") or "Section, p.1"
         actual_layout = brep_layouts.get(i) or s.get("layout") or ("Title Slide" if idx == 1 else "Title and Content")
         role_code = s.get("role", "")
-        plan_role = str((role_map.get(role_code) or {}).get("plan_role") or role_code)
+        rinfo = role_map.get(role_code) or {}
+        plan_role = str((rinfo.get("plan_role_en") if lang_meta.startswith("en") else rinfo.get("plan_role")) or
+                        rinfo.get("plan_role") or role_code)
+        page_diff = next(({"before": e.get("before"), "after": e.get("after"),
+                           "reason": e.get("reason")} for e in elog
+                          if isinstance(e, dict) and e.get("slide") == idx and e.get("action") == "rewrite"), None)
         plan.append({"slide": idx, "title": title, "claim": claim, "role": plan_role,
                      "role_code": role_code, "evidence": ev, "layout": actual_layout,
-                     "page_diff": next(({"before": e.get("before"), "after": e.get("after"),
-                                         "reason": e.get("reason")} for e in elog
-                                        if isinstance(e, dict) and e.get("slide") == idx and e.get("action") == "rewrite"), None)})
+                     "time_sec": alloc[i - 1] if i - 1 < len(alloc) else None,
+                     "page_diff": page_diff})
         evidence.append({"slide": idx, "claim": claim, "locator": ev,
                          "refs": refs, "source_type": _source_type(ev)})
+        page_blob = " ".join([str(title)] + [str(b) for b in (s.get("bullets") or [])] +
+                             [str(fg.get("ref") or "") for fg in (s.get("figures") or [])] +
+                             [str(s.get("subtitle") or "")])
+        nums_here = [v for v in key_vals if pl.number_present(page_blob, v)]
+        gold.append({
+            "slide": idx,
+            "role": plan_role,
+            "claim": claim,
+            "title": title,
+            "must_numbers": nums_here,
+            "must_refs": refs,
+            "source_locator": ev,
+            "figures_embedded": [fg.get("ref") for fg in (s.get("figures") or []) if fg.get("ref")],
+            "notes_present": len(str(s.get("notes") or "").strip()) >= 8,
+            "verified": (ver_ps.get(idx) or {}).get("checks") or {},
+        })
+    dump_json(os.path.join(outdir, "slide_gold.json"),
+              {"case_id": case_id,
+               "note": "页级金标准/核对清单：每页应出现的可核验要点（关键数值、图表引用、来源定位）与自检结果，供逐页复核",
+               "key_number_total": len(key_vals), "slides": gold})
+
+    # ---- 图表使用与重绘策略（明确哪些只能引用原图、哪些可由表格重绘）----
+    ref_slide_map = {}
+    for i, s in enumerate(slides, 1):
+        idx = s.get("slide", i)
+        blob = " ".join([str(s.get("title") or "")] + [str(b) for b in (s.get("bullets") or [])] +
+                        [str(s.get("evidence") or "")] + [str(fg.get("ref") or "") for fg in (s.get("figures") or [])])
+        for r in sorted(pl.refs_in(blob)):
+            ref_slide_map.setdefault(r, []).append(idx)
+    chart_policy = []
+    fig_by_ref = {f.get("ref"): f for f in (ana.get("figures") or []) if f.get("ref")}
+    tab_by_ref = {t.get("ref"): t for t in (ana.get("tables") or []) if t.get("ref")}
+    for r in sorted(set(list(fig_by_ref) + list(tab_by_ref)), key=lambda x: (x.startswith("Table"), int(re.sub(r"\D", "", x) or 0))):
+        f = fig_by_ref.get(r)
+        t = tab_by_ref.get(r)
+        info = f or t or {}
+        if f:
+            kind = f.get("type", "data")
+            if kind == "schematic":
+                policy, note = "reference_original_only", "示意图/路线图不是测量数据，不可重绘为数据图，只能引用原图并注明示意"
+            else:
+                policy, note = "reference_original_only", "论文实验/观测数据图：按原图引用，不重绘以避免改变数据点与坐标"
+        else:
+            kind = "table"
+            policy, note = "redrawable_from_table", "表格数值可作为重绘数据源（须标注数据来源与单位）；本次以表格数值/要点呈现"
+        embedded = any(r in [fg.get("ref") for fg in (s.get("figures") or [])] for s in slides)
+        chart_policy.append({"ref": r, "kind": kind, "page": info.get("page"),
+                             "caption": _short(info.get("caption", ""), 160),
+                             "slides": sorted(set(ref_slide_map.get(r, []))),
+                             "embedded_original": bool(embedded),
+                             "policy": policy, "note": note})
+    dump_json(os.path.join(outdir, "chart_policy.json"),
+              {"case_id": case_id,
+               "note": "图表插入策略：原图引用 vs 可由表格重绘；列出每张图/表所在页与是否真实嵌入",
+               "items": chart_policy})
+
+    # ---- 运行日志（流水线各步骤 rc/耗时/日志，支撑复核与复跑）----
+    pipe_log = load_json(os.path.join(work, "pipeline_log.json"), {}) or {}
+    if pipe_log:
+        pipe_log = dict(pipe_log)
+        steps_pl = list(pipe_log.get("steps") or [])
+        if steps_pl and not any(str(st.get("step", "")).startswith("9/") for st in steps_pl if isinstance(st, dict)):
+            steps_pl.append({"step": "9/9 finalize_result", "rc": 0, "duration_sec": 0,
+                             "log": "9_9_finalize_result.log",
+                             "note": "本步骤（finalize_result）；最终耗时见 run_log.json / run_pipeline 回写"})
+            pipe_log["steps"] = steps_pl
+        for st in pipe_log.get("steps") or []:
+            if isinstance(st, dict) and st.get("log"):
+                st["log"] = os.path.basename(st["log"])
+    dump_json(os.path.join(outdir, "run_log.json"),
+              pipe_log or {"note": "pipeline_log.json 不存在（可能是分步手动执行）；见 verification 与 render_log"})
     notes_txt = "\n\n".join(f"第 {i} 页：{s.get('notes', '')}" for i, s in enumerate(slides, 1))
     dump_json(os.path.join(outdir, "slide_plan.json"), {"case_id": case_id, "slide_plan": plan})
     dump_json(os.path.join(outdir, "evidence_map.json"), {"case_id": case_id, "evidence_map": evidence})
@@ -197,6 +295,7 @@ def main():
     template_used = {
         "template_file": inp.get("template", ""),
         "template_name": os.path.basename(inp.get("template", "")),
+        "synthetic": bool((inp.get("template_info") or {}).get("synthetic")),
         "layouts": used_layouts,
         "available_layouts": tpl.get("layout_names") or tpl.get("layouts") or [],
         "theme_fonts": {"major": theme.get("major", ""), "minor": theme.get("minor", ""),
@@ -234,6 +333,8 @@ def main():
         "summary": ver.get("summary", ""),
         "deck_sha256": ver.get("deck_sha256", ""),
         "checks": ver.get("checks", []),
+        "per_slide": ver.get("per_slide", []),
+        "critical_failed": ver.get("critical_failed", []),
         "generated_at": ver.get("generated_at", ""),
     }
 
@@ -251,8 +352,12 @@ def main():
             sources.append({"locator": f"Section {sec.get('number')} {sec.get('title')}".strip(),
                             "type": "section", "page": sec.get("page")})
     uncertainty = []
+    render_ok = rlog.get("backend") not in ("", "builtin-minimal-pdf", None)
+    rwarn = [w for w in (rlog.get("warnings") or [])
+             if not (render_ok and (str(w).startswith("未找到 soffice") or str(w).startswith("非 Windows")
+                                    or str(w).startswith("LibreOffice 转换失败") or str(w).startswith("PowerPoint COM 导出失败")))]
     for w in (inp.get("warnings") or []) + (ana.get("warnings") or []) + (fmap.get("warnings") or []) + \
-             (brep.get("warnings") or []) + (rlog.get("warnings") or []):
+             (brep.get("warnings") or []) + rwarn:
         uncertainty.append({"item": "pipeline_warning", "detail": w, "action": "已记录并在交付中说明"})
     if rlog.get("status") != "success":
         uncertainty.append({"item": "rendered_previews", "detail": f"渲染后端={rlog.get('backend')}，预览为降级产物",
@@ -288,6 +393,8 @@ def main():
     status = "success"
     if missing_artifacts or not verification.get("critical_all_pass") or rlog.get("status") != "success":
         status = "partial"
+    if (inp.get("template_info") or {}).get("synthetic") or (inp.get("status") == "partial" and not (inp.get("template_info") or {}).get("available")):
+        status = "partial"
     values = {
         "editable_deck": deck_name,
         "slide_plan": plan,
@@ -301,12 +408,18 @@ def main():
         "edit_log": elog,
         "slide_diff": elog,
         "edit_summary": esum,
+        "slide_gold": gold,
+        "chart_policy": chart_policy,
+        "run_log": pipe_log,
         "case_id": case_id,
         "status": status,
         "sources": sources,
         "uncertainty": uncertainty,
         "changes": changes,
-        "artifacts": [{"path": deck_name, "type": "pptx"}] + [{"path": p, "type": p.rsplit(".", 1)[-1]} for p in previews],
+        "artifacts": [{"path": deck_name, "type": "pptx"}] + [{"path": p, "type": p.rsplit(".", 1)[-1]} for p in previews] +
+                     [{"path": p, "type": "json"} for p in ("slide_plan.json", "evidence_map.json", "slide_gold.json",
+                                                             "chart_policy.json", "run_log.json", "usage_notes.md")
+                      if os.path.isfile(os.path.join(outdir, p))],
         "generation_meta": {
             "skill_version": (load_json(os.path.join(HERE, "..", "assets", "deck_config.json"), {}) or {}).get("skill_version", "q9-academic-deck-edit-v1"),
             "paper": inp.get("paper", ""),
@@ -340,7 +453,7 @@ def main():
     # 若契约未声明某些字段，也保留核心交付字段（合同字段之外的补充不冲突）
     for k in ("editable_deck", "slide_plan", "evidence_map", "speaker_notes", "rendered_previews",
               "render_log", "template_used", "verification", "version_history", "edit_log",
-              "slide_diff", "edit_summary"):
+              "slide_diff", "edit_summary", "slide_gold", "chart_policy", "run_log"):
         result.setdefault(k, values[k])
     if report.get("missing"):
         result["status"] = "partial"
@@ -409,7 +522,7 @@ def write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc):
         duration=const.get("duration_minutes"),
         limit=const.get("slide_limit"),
         min_body=const.get("min_body_pt") or 16,
-        version="q9-academic-deck-edit-v1",
+        version="q9-academic-deck-edit-v2",
         slides=len(spec.get("slides") or []),
         edits=len(load_json(os.path.join(work, "edit_log.json"), []) or []),
         versions=len(load_json(os.path.join(work, "version_history.json"), []) or []),
@@ -449,9 +562,11 @@ if __name__ == "__main__":
                 if os.path.isfile(sp):
                     os.makedirs(os.path.join(vout, ver), exist_ok=True)
                     shutil.copyfile(sp, os.path.join(vout, ver, "deck_spec.json"))
-        for name in ("edit_log.json", "version_history.json", "edit_summary.json"):
+        for name in ("edit_log.json", "version_history.json", "edit_summary.json", "pipeline_log.json"):
             src = os.path.join(work, name)
-            if os.path.isfile(src):
+            if os.path.isfile(src) and name == "pipeline_log.json":
+                shutil.copyfile(src, os.path.join(outdir, "run_log.json"))
+            elif os.path.isfile(src):
                 shutil.copyfile(src, os.path.join(outdir, name))
     except OSError as e:
         print("[finalize_result] warning: versions bundle partial:", e)

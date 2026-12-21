@@ -56,6 +56,11 @@ def _short(x, n=180):
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def _is_en(spec):
+    lang = str(((spec or {}).get("meta") or {}).get("language") or "zh-CN").strip().lower()
+    return lang.startswith("en")
+
+
 def _slide_text(s):
     return " ".join([str(s.get("title") or "")] + [str(b) for b in (s.get("bullets") or [])] +
                     [str(f.get("ref") or "") for f in (s.get("figures") or [])])
@@ -108,9 +113,11 @@ def op_merge_figure(cur, logs, op, cfg):
     ref = figs[0].get("ref") or ""
     if ref and ref not in (dst.get("evidence") or ""):
         dst["evidence"] = (dst.get("evidence") or "") + f", {ref}"
-    qual = "示意图"
+    qual = "schematic" if _is_en(cur) else "示意图"
     if not any(qual in str(b) or "not to scale" in str(b).lower() for b in (dst.get("bullets") or [])):
-        dst.setdefault("bullets", []).append(f"配图 {ref} 为结构示意图（not to scale），非实验数据")
+        dst.setdefault("bullets", []).append(
+            f"Figure {ref} is a structure schematic (not to scale), not experimental data" if _is_en(cur)
+            else f"配图 {ref} 为结构示意图（not to scale），非实验数据")
     src_title = src.get("title")
     cur["slides"].pop(i_from)
     _renumber(cur["slides"])
@@ -155,8 +162,10 @@ def op_drop_slide(cur, logs, op, cfg):
                     if txt and txt not in ctx:
                         ctx.append(txt)
             if not ctx:
-                ctx = ["、".join(missing_key)]
-            folded_text = "关键数据（自备查页并入）：" + "；".join(ctx)
+                ctx = ["、".join(missing_key) if not _is_en(cur) else ", ".join(missing_key)]
+            folded_text = ("Key data (folded from the reference page): " if _is_en(cur)
+                           else "关键数据（自备查页并入）：") + \
+                ("; " if _is_en(cur) else "；").join(ctx)
             cur["slides"][fold_idx].setdefault("bullets", []).append(folded_text)
             folded = f"；独有数据以原句并入 {fold_role} 页（保留数值与单位）"
     title = src.get("title")
@@ -409,7 +418,7 @@ def main():
             meta = cur.get("meta") or {}
             aud = str(meta.get("audience") or "").strip()
             dur = meta.get("duration_minutes") or cfg.get("default_duration_minutes") or 20
-            sub = (aud + "｜" if aud else "") + f"{dur} 分钟汇报"
+            sub = ((aud + " | ") if aud else "") + (f"{dur}-minute talk" if _is_en(cur) else f"{dur} 分钟汇报")
             op_rewrite(cur, logs, {"slide": cur["slides"][t_idx].get("slide"), "subtitle": sub,
                                    "change": "补充封面副标题（受众与时长）",
                                    "reason": "封面缺副标题会让听众不清楚汇报场景；补受众与时长副标题"},

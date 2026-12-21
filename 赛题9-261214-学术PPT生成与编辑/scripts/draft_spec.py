@@ -104,27 +104,60 @@ def shorten_title(title, max_chars):
     return cut.rstrip(" ,;:-")
 
 
-def build_notes(patterns, role, slide_text):
+def pick_lang(const):
+    """目标语言：由 constraints.language 决定（zh* → zh，en* → en）。"""
+    lang = str((const or {}).get("language") or "zh-CN").strip().lower()
+    if lang.startswith("en") or "英文" in lang:
+        return "en"
+    return "zh"
+
+
+def T(zh_text, en_text, lang):
+    return en_text if lang == "en" else zh_text
+
+
+def role_text(patterns, role, key, lang, default=""):
+    r = (patterns.get("roles") or {}).get(role) or {}
+    if lang == "en":
+        return r.get(key + "_en") or r.get(key) or default
+    return r.get(key) or default
+
+
+def build_notes(patterns, role, slide_text, lang="zh"):
     roles = patterns.get("roles", {})
-    base = (roles.get(role) or roles.get("results_other") or {}).get("notes", "")
+    r = roles.get(role) or roles.get("results_other") or {}
+    base = (r.get("notes_en") if lang == "en" else r.get("notes")) or r.get("notes") or ""
     if not base:
-        base = "这一页只讲一个结论：先给听众指图或对照，再落到支撑它的关键事实，最后用一句话过渡到下一页。"
-    if pptx_lite.jaccard_text(slide_text, base) >= 0.5:
-        base = base + " 讲的时候先抛结论再补依据，不要逐字念页面上的句子。"
+        base = T("这一页只讲一个结论：先给听众指图或对照，再落到支撑它的关键事实，最后用一句话过渡到下一页。",
+                 "One conclusion per page: point to the figure or comparison, land on the key evidence, then lead into the next page.",
+                 lang)
+    addon = T(" 讲的时候先抛结论再补依据，不要逐字念页面上的句子。",
+              " Lead with the conclusion, then the evidence; do not read the slide aloud.", lang)
+    if pptx_lite.jaccard_text(slide_text, base) >= float(patterns.get("notes_jaccard_max", 0.5)):
+        base = base + addon
     return base
 
 
 def role_for_results(title):
     t = (title or "").lower()
-    if any(k in t for k in ("optical", "absorp", "uv-vis", "band gap", "carrier", "charge", "pl ")):
+    if any(k in t for k in ("optical", "absorp", "uv-vis", "uv–vis", "band gap", "carrier", "charge", "photolum",
+                            "emission", "fluorescence", "spectro", "reflect", "光学", "光谱", "荧光", "吸收", "发光")):
         return "results_optical"
-    if any(k in t for k in ("perform", "yield", "selectiv", "activ", "photocatal")):
+    if any(k in t for k in ("perform", "yield", "selectiv", "activ", "efficien", "accuracy", "precision", "recall",
+                            "f1", "auc", "speedup", "throughput", "capacity", "conductiv", "strength", "thermal",
+                            "current", "voltage", "sensitivity", "performance", "性能", "效率", "准确", "产率",
+                            "强度", "容量", "导电", "敏感", "活性")):
         return "results_performance"
-    if any(k in t for k in ("mechanis", "dft", "drifts", "pathway", "kinetic", "energy")):
+    if any(k in t for k in ("mechanis", "dft", "drifts", "pathway", "kinetic", "energy barrier", "barrier",
+                            "dynamics", "simulat", "comput", "ablation", "attention", "attribution", "interpret",
+                            "机理", "机制", "动力学", "模拟", "计算", "归因", "消融")):
         return "results_mechanism"
-    if any(k in t for k in ("stabil", "cycle", "isotop", "durab", "recycl")):
+    if any(k in t for k in ("stabil", "cycle", "durab", "recycl", "robust", "repeatab", "reproduc", "tolerance",
+                            "resistance", "long-term", "稳定", "循环", "耐久", "鲁棒", "重复", "耐受")):
         return "results_stability"
-    if any(k in t for k in ("structure", "exafs", "xps", "xrd", "coordination", "morpholog", "character")):
+    if any(k in t for k in ("structure", "exafs", "xps", "xrd", "coordination", "morpholog", "characteri",
+                            "microscop", "spectr", "crystal", "phase", "nanoparticle", "surface", "composition",
+                            "结构", "表征", "形貌", "晶相", "谱", "配位", "组分")):
         return "results_structure"
     return "results_other"
 
@@ -232,8 +265,36 @@ def main():
     max_c = int(cfg.get("bullet_max_chars", 88))
     glossary = pat.get("title_glossary") or []
     roles = pat.get("roles", {})
+    lang = pick_lang(const)
     slides = []
     warnings = []
+
+    def tt_title(title):
+        # 仅在中文目标语言下查术语表翻译；英文目标保留论文原标题，避免中英混排
+        return translate_title(title, glossary) if lang == "zh" else clean(title)
+
+    def role_default_title(role, fallback_zh, fallback_en):
+        return role_text(pat, role, "default_title", lang, T(fallback_zh, fallback_en, lang))
+
+    intro_meta = next((s for s in (ana.get("sections") or []) if s.get("role") == "intro"), None)
+
+    def sec_loc(sec, fallback_en="Section", fallback_zh="章节"):
+        """按真实章节对象生成定位（不写死章节号/页码）。"""
+        if not sec:
+            return ""
+        title = clean(sec.get("title") or "")
+        num = str(sec.get("number") or "").strip()
+        head = (T(f"Section {num} {title}", f"Section {num} {title}", lang) if num else title).strip()
+        page = sec.get("page")
+        if page:
+            head += f", p.{page}"
+        return head
+
+    intro_ev = "Abstract, p.1"
+    if intro_meta:
+        iloc = sec_loc(intro_meta)
+        if iloc:
+            intro_ev += "; " + iloc
 
     figs = {f["ref"]: f for f in (ana.get("figures") or [])}
     tabs = {t["ref"]: t for t in (ana.get("tables") or [])}
@@ -258,10 +319,11 @@ def main():
         if figures:
             sl["figures"] = figures
         txt = sl["title"] + " " + " ".join(sl["bullets"])
-        sl["notes"] = notes or build_notes(pat, role, txt)
+        sl["notes"] = notes or build_notes(pat, role, txt, lang)
         if figures and any(f.get("type") == "schematic" for f in figures):
             if "示意" not in txt and "schematic" not in txt.lower():
-                sl["bullets"].append("说明：本页为示意图（not to scale），不是实验数据")
+                sl["bullets"].append(T("说明：本页为示意图（not to scale），不是实验数据",
+                                       "Note: this figure is a schematic (not to scale), not experimental data", lang))
         slides.append(sl)
 
     # ---------- 1 封面 ----------
@@ -270,7 +332,8 @@ def main():
     affil = clean(ana.get("affiliation"))
     sub_parts = [x for x in (authors, affil) if x]
     duration = const.get("duration_minutes")
-    sub_parts.append(f"{duration} 分钟学术汇报" if duration else "学术汇报")
+    sub_parts.append((f"{duration} 分钟学术汇报" if duration else "学术汇报") if lang == "zh"
+                     else (f"{duration}-minute academic talk" if duration else "Academic talk"))
     add("title", title, [], "", claim=shorten(ana.get("abstract") or title, 70),
         evidence="Title, Abstract, p.1", subtitle=" · ".join(sub_parts),
         layout=cfg.get("layout", {}).get("title", "Title Slide"))
@@ -289,12 +352,14 @@ def main():
             break
     rq_best = rq_best or (rq[-1] if rq else None)
     rq_text = clean(rq_best["text"]) if rq_best else ""
+    rq_clean = ""
     if rq_text:
         rq_clean = re.sub(
-            r"^(the key question of this study is|our research question is|this study asks)\s*[:：]?\s*",
+            r"^(the key question of this study is|our research question is|this study asks|"
+            r"the key question is|this work asks)\s*[:：]?\s*",
             "", rq_text, flags=re.I)
         rq_short = shorten(rq_clean, max_c - 5)
-        bg_bullets.append("研究问题：" + rq_short)
+        bg_bullets.append(T("研究问题：", "Research question: ", lang) + rq_short)
         for cand in rq:
             if cand["text"] != rq_best["text"] and ("whether" in cand["text"].lower() or "aim" in cand["text"].lower()):
                 b_s = shorten(cand["text"], max_c)
@@ -302,8 +367,10 @@ def main():
                     bg_bullets.insert(len(bg_bullets) - 1, b_s)
                 break
     bg_bullets = bg_bullets[: max_b + 1]
-    add("background", (roles.get("background") or {}).get("default_title", "研究背景与科学问题"),
-        bg_bullets, "", "背景瓶颈引出研究问题", "Abstract, p.1; Section 1 Introduction, p.1")
+    bg_claim = shorten(rq_clean, 70) if rq_clean else (shorten(bg_bullets[0], 70) if bg_bullets
+                                                       else role_default_title("background", "研究背景与科学问题", "Background and Research Question"))
+    add("background", role_default_title("background", "研究背景与科学问题", "Background and Research Question"),
+        bg_bullets, "", bg_claim, intro_ev)
 
     # ---------- 3 方法 ----------
     method_secs = [s for s in leafs if s["role"] == "methods"]
@@ -315,13 +382,14 @@ def main():
         if m_bullets:
             m_bullets[0] = m_bullets[0] + "（Table 1）"
         else:
-            m_bullets.append("样品结构与参数汇总见 Table 1")
+            m_bullets.append(T("关键参数与条件汇总见 Table 1", "Key parameters and conditions are summarized in Table 1", lang))
     m_bullets = m_bullets[: int(cfg.get("methods_max_bullets_before_edit", max_b + 1))]
     method_pages = [s["page"] for s in method_secs] or [1]
-    m_sec = next((s for s in (ana.get("sections") or []) if s["role"] == "methods" and s.get("number")), None)
-    add("methods", (roles.get("methods") or {}).get("default_title", "材料与方法"), m_bullets, "",
-        "合成—表征—性能—理论计算的方法链",
-        f"Section {m_sec['number'] if m_sec else 2} Materials and Methods, p.{min(method_pages)}")
+    m_sec = next((s for s in (ana.get("sections") or []) if s["role"] == "methods"), None)
+    m_ev = sec_loc(m_sec) or (f"Methods, p.{min(method_pages)}" if lang == "en" else f"方法, p.{min(method_pages)}")
+    m_claim = shorten(m_bullets[0], 70) if m_bullets else role_default_title("methods", "方法与实验设计", "Methods and Experimental Design")
+    add("methods", role_default_title("methods", "方法与实验设计", "Methods and Experimental Design"), m_bullets, "",
+        m_claim, m_ev)
 
     # ---------- 4 示意图（若存在） ----------
     sch = next((f for f in figs.values() if f.get("type") == "schematic"), None)
@@ -332,10 +400,13 @@ def main():
             s_bullets.append(shorten(next((x for x in intro_sents if "we therefore" in x.lower() or "here we" in x.lower()), intro_sents[-1]), max_c))
         cap = clean(sch.get("caption", ""))
         if cap:
-            s_bullets.append("图注：" + shorten(cap, max_c - 16))
+            s_bullets.append(T("图注：", "Caption: ", lang) + shorten(cap, max_c - 16))
+        sch_default = role_default_title("schematic", "研究思路与方案示意", "Study Design Overview (Schematic)")
         add("schematic",
-            f"{sch['ref']} {translate_title((roles.get('schematic') or {}).get('default_title', '研究思路与结构设计'), glossary)}",
-            s_bullets[:2], "", f"研究设计与合成路线总览（{sch['ref']} 为示意图）",
+            f"{sch['ref']} {tt_title(sch_default)}",
+            s_bullets[:2], "",
+            T(f"研究设计与技术路线总览（{sch['ref']} 为示意图，非实验数据）",
+              f"Overview of the study design and workflow ({sch['ref']} is a schematic, not experimental data)", lang),
             f"{sch['ref']}, p.{sch['page']}",
             figures=[{"ref": sch["ref"], "path": ff["file"], "caption": cap, "type": "schematic"}])
 
@@ -371,7 +442,7 @@ def main():
             else:
                 base_title = sec["title"]
             role = role_for_results(base_title)
-            tt = translate_title(base_title, glossary)
+            tt = tt_title(base_title)
             title_str = f"{fig_ref}｜{tt}" if fig_ref else tt
             must_vals = key_values
             bullets, cov = pick_sentences(gsents, max_b, max_c, must_values=must_vals, refs_boost=[fig_ref or ""])
@@ -400,20 +471,34 @@ def main():
     # ---------- 6 局限 ----------
     lim_sents = [x["text"] for x in (ana.get("limitations") or [])]
     lim_sec = next((s for s in (ana.get("sections") or []) if s["role"] == "limitations"), None)
+    if not lim_sents:
+        # 论文没有独立 Limitations 章节时，从全文里挑"未来/仍需/边界"类句子（找不到就不建此页，不编造）
+        kw_lim = ("future", "further", "remains", "remain", "limited", "limitation", "need to", "should be",
+                  "尚未", "未来", "仍需", "有待", "局限", "不足", "进一步")
+        lim_sents = [s["text"] for s in sentences if any(k in s["text"].lower() for k in kw_lim)][:4]
     lim_bullets, _ = pick_sentences(lim_sents, max_b + 1, max_c, must_values=key_values)
     if lim_sents:
-        add("limitations", (roles.get("limitations") or {}).get("default_title", "局限与不确定性"),
-            lim_bullets[: max_b + 1], "", "适用范围与未解决问题",
-            f"Section {lim_sec['number'] if lim_sec else 4} Limitations, p.{lim_sec['page'] if lim_sec else 1}")
+        lim_ev = sec_loc(lim_sec) or (f"Outlook and limitations, p.{ana.get('page_count', 1)}" if lang == "en"
+                                      else f"展望与局限, p.{ana.get('page_count', 1)}")
+        lim_claim = shorten(lim_bullets[0], 70) if lim_bullets else role_default_title("limitations", "局限与不确定性", "Limitations and Outlook")
+        add("limitations", role_default_title("limitations", "局限与不确定性", "Limitations and Outlook"),
+            lim_bullets[: max_b + 1], "", lim_claim, lim_ev)
 
     # ---------- 7 结论 ----------
     con_sents = [x["text"] for x in (ana.get("conclusion") or [])]
     con_sec = next((s for s in (ana.get("sections") or []) if s["role"] == "conclusion"), None)
+    if not con_sents:
+        # 无独立 Conclusion 章节时，用摘要末句/高优先级数值所在的结果句兜底（仍取原文句子，不改写）
+        abs_sents = [s["text"] for s in sentences if s["role"] == "abstract"]
+        cand = [s["text"] for s in sentences if s["role"] == "results" and has_key_number(s["text"])]
+        con_sents = ([abs_sents[-1]] if abs_sents else []) + cand[:3]
     con_bullets, _ = pick_sentences(con_sents, max_b, max_c, must_values=key_values)
-    if con_sents:
-        add("conclusion", (roles.get("conclusion") or {}).get("default_title", "结论与展望"),
-            con_bullets, "", "性能—结构—机理闭环结论",
-            f"Section {con_sec['number'] if con_sec else 5} Conclusion, p.{con_sec['page'] if con_sec else 1}")
+    if con_bullets:
+        con_ev = sec_loc(con_sec) or (f"Abstract; Conclusions, p.{ana.get('page_count', 1)}" if lang == "en"
+                                      else f"摘要；结论, p.{ana.get('page_count', 1)}")
+        con_claim = shorten(con_bullets[0], 70)
+        add("conclusion", role_default_title("conclusion", "结论与展望", "Conclusions and Outlook"),
+            con_bullets, "", con_claim, con_ev)
 
     # ---------- 8 关键数据备查（补缺） ----------
     def deck_text():
@@ -462,9 +547,47 @@ def main():
             m_bullets[-2] = m_bullets[-2].rstrip("…") + "；" + m_bullets[-1]
             m_bullets.pop()
         ctx_pages = sorted({n.get("page", 1) for n in key_nums if str(n["value"]) in missing_vals})
-        add("data_summary", (roles.get("data_summary") or {}).get("default_title", "关键数据备查"),
-            m_bullets, "", "关键数值备查（均取自论文正文）",
-            f"Abstract / Section 3 Results and Discussion, p.{ctx_pages[0] if ctx_pages else 1}")
+        res_sec0 = next((s for s in (ana.get("sections") or []) if s.get("role") == "results"), None)
+        p0 = ctx_pages[0] if ctx_pages else (res_sec0 or {}).get("page", 1)
+        ds_ev = ("Abstract; " + (sec_loc(res_sec0) or f"p.{p0}")) if res_sec0 else f"Abstract; p.{p0}"
+        ds_claim = shorten(m_bullets[0], 70) if m_bullets else role_default_title("data_summary", "关键数据备查", "Key Data Reference")
+        add("data_summary", role_default_title("data_summary", "关键数据备查", "Key Data Reference"),
+            m_bullets, "", ds_claim, ds_ev)
+
+    # ---------- 未被正文页引用的图表：挂到方法/背景页，保证引用覆盖与可回溯（不伪造编号） ----------
+    def attach_uncited_refs():
+        all_items = [("fig", f) for f in (ana.get("figures") or []) if f.get("ref")] + \
+                    [("tab", t) for t in (ana.get("tables") or []) if t.get("ref")]
+        if not all_items:
+            return
+        cited = pptx_lite.refs_in("\n".join(
+            str(s.get("title") or "") + " " + " ".join(str(b) for b in (s.get("bullets") or [])) + " " +
+            str(s.get("evidence") or "") + " " + " ".join(str(f.get("ref") or "") for f in (s.get("figures") or []))
+            for s in slides))
+        missing = [(k, r) for k, r in all_items if r["ref"] not in cited]
+        if not missing:
+            return
+        target = next((s for s in slides if s.get("role") == "methods"), None) or \
+            next((s for s in slides if s.get("role") == "background"), None) or (slides[0] if slides else None)
+        if not target:
+            return
+        for kind, r in missing:
+            ref = r["ref"]
+            cap = clean(r.get("caption") or "")
+            piece = T("另见 ", "See also ", lang) + ref + \
+                (T("（", " (", lang) + shorten(cap, 32) + T("）", ")", lang) if cap else "")
+            if len(target.get("bullets") or []) < max_b + 2:
+                target.setdefault("bullets", []).append(piece)
+            if ref not in str(target.get("evidence") or ""):
+                cur_ev = str(target.get("evidence") or "").strip().strip(",")
+                target["evidence"] = (cur_ev + f", {ref}").strip(", ")
+            if kind == "fig":
+                ff = fig_files.get(ref)
+                if ff and not target.get("figures") and r.get("type") != "schematic":
+                    target["figures"] = [{"ref": ref, "path": ff["file"], "caption": cap, "type": "data"}]
+            warnings.append(f"图表 {ref} 未在正文页被引用，已挂到「{target.get('title')}」页并在 evidence 记录定位")
+
+    attach_uncited_refs()
 
     # ---------- 页数约束 ----------
     def enforce_limit():
@@ -482,7 +605,8 @@ def main():
                             nums = sorted(set(re.findall(r"\d+(?:\.\d+)?%?", " ".join(s.get("bullets", [])))))
                             for cs in slides:
                                 if cs.get("role") == "conclusion":
-                                    add_n = "补充数据：" + "、".join(nums)
+                                    add_n = T("补充数据：", "Additional data: ", lang) + \
+                                        ("、" if lang == "zh" else ", ").join(nums)
                                     if add_n not in cs["bullets"]:
                                         cs["bullets"].append(add_n)
                         elif role == "schematic":
@@ -491,7 +615,8 @@ def main():
                                 if m.get("role") == "methods":
                                     sch = [f.get("ref") for f in (s.get("figures") or []) if f.get("ref")]
                                     for r in sch:
-                                        note = f"研究思路见 {r}（示意图，非实验数据）"
+                                        note = T(f"研究思路见 {r}（示意图，非实验数据）",
+                                                 f"See {r} for the study design (schematic, not experimental data)", lang)
                                         if note not in m["bullets"]:
                                             m["bullets"].append(note)
                                             if r not in str(m.get("evidence") or ""):
@@ -521,7 +646,8 @@ def main():
                                 if n not in lost:
                                     lost.append(n)
                         if lost:
-                            kept.append("补充数据：" + "、".join(lost))
+                            kept.append(T("补充数据：", "Additional data: ", lang) +
+                                        ("、" if lang == "zh" else ", ").join(lost))
                     # 合并证据时只保留合并页仍能看到的图/表引用；被并页的图表以"另见"保留引用链
                     keep_fig_refs = {f.get("ref") for f in (sa.get("figures") or []) if f.get("ref")}
                     page_txt_all = " ".join(kept) + " " + " ".join(sorted(keep_fig_refs))
@@ -529,7 +655,7 @@ def main():
                                                  " ".join(f.get("ref", "") for f in (sb.get("figures") or [])))
                     dropped_refs = sorted(r for r in sb_refs if r not in page_txt_all)
                     if dropped_refs:
-                        kept.append("另见 " + "、".join(dropped_refs))
+                        kept.append(T("另见 ", "See also ", lang) + ("、" if lang == "zh" else ", ").join(dropped_refs))
                     sa["bullets"] = kept
                     ev_parts = []
                     for piece in re.split(r"[;,]", str(sa.get("evidence") or "") + ", " + str(sb.get("evidence") or "")):
@@ -547,9 +673,10 @@ def main():
         if notes_cut:
             warnings.append(f"页数超出上限 {limit}，已裁剪：{notes_cut}")
         if len(slides) < min_slides and rq_text:
-            add("question", (roles.get("question") or {}).get("default_title", "科学问题与研究思路"),
-                ["研究问题：" + shorten(rq_text, max_c)], "", "把研究问题单独成页强调",
-                "Section 1 Introduction, p.1")
+            add("question", role_default_title("question", "科学问题与研究思路", "Research Question and Approach"),
+                [T("研究问题：", "Research question: ", lang) + shorten(rq_clean or rq_text, max_c)], "",
+                shorten(rq_clean or rq_text, 70),
+                intro_ev)
         # 重新编号
         for i, s in enumerate(slides, 1):
             s["slide"] = i
@@ -560,6 +687,7 @@ def main():
         "meta": {
             "case_id": inp.get("case_id", ""),
             "language": const.get("language", "zh-CN"),
+            "lang": lang,
             "audience": const.get("audience", ""),
             "duration_minutes": const.get("duration_minutes"),
             "slide_limit": limit,
