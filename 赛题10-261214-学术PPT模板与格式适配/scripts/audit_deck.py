@@ -39,7 +39,7 @@ def _jaccard(a: str, b: str) -> float:
 
 
 def audit(deck_path: str, template_path: str, min_body: float = 16.0, min_title: float = 26.0,
-          slide_limit: int = 14, notes_sim_limit: float = 0.62) -> dict:
+          slide_limit: int = 14, notes_sim_limit: float = 0.62, expect_figures: bool = True) -> dict:
     deck = pl.parse_pptx(deck_path)
     tf = pl.inspect_template_file(template_path)
     defects, checks = [], []
@@ -197,9 +197,14 @@ def audit(deck_path: str, template_path: str, min_body: float = 16.0, min_title:
             pic_records.append({"slide": sl["index"], "media": media, "img_px": list(dims),
                                 "box_emu": [round(v, 1) for v in pos],
                                 "aspect_deviation": round(dev, 4), "ok": ok})
-    add("pictures_real", ">= 1 (>=1KB, real media)", real_pics, real_pics >= 1, f"total boxes={pics_total}")
-    add("pictures_aspect_ratio", f"all within 12%", f"{aspect_ok}/{real_pics}",
-        real_pics > 0 and aspect_ok == real_pics)
+    if expect_figures:
+        add("pictures_real", ">= 1 (>=1KB, real media)", real_pics, real_pics >= 1, f"total boxes={pics_total}")
+        add("pictures_aspect_ratio", f"all within 12%", f"{aspect_ok}/{real_pics}",
+            real_pics > 0 and aspect_ok == real_pics)
+    else:
+        add("pictures_real", "n/a (no figure pages)", real_pics, True, "本大纲无图表页，不作图片要求")
+        add("pictures_aspect_ratio", "n/a (no figure pages)", f"{aspect_ok}/{real_pics}", True,
+            "本大纲无图表页，不作图片要求")
 
     # 7) 页脚实显（母版 + 至少未被改动）
     add("footer_in_master", tf.get("footer_text", "")[:50], aspects["master_footer"], aspects["master_footer"])
@@ -236,8 +241,10 @@ def main():
     ap.add_argument("--min-body", type=float, default=16)
     ap.add_argument("--min-title", type=float, default=26)
     ap.add_argument("--slide-limit", type=int, default=14)
+    ap.add_argument("--expect-figures", type=int, default=1)
     a = ap.parse_args()
-    res = audit(a.deck, a.template, a.min_body, a.min_title, a.slide_limit)
+    res = audit(a.deck, a.template, a.min_body, a.min_title, a.slide_limit,
+                expect_figures=bool(a.expect_figures))
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(res, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     s = res.get("summary", {})

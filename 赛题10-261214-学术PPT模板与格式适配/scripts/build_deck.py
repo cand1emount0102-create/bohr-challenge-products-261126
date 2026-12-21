@@ -113,6 +113,8 @@ def choose_layouts(facts: dict) -> dict:
             s += 2
         if "section" in name or "节" in name:
             s -= 2
+        if any(k in name for k in ("vertical", "竖排", "垂直")):
+            s -= 6
         if s > cs:
             cs, best_cover = s, lay
         s2 = 0
@@ -124,9 +126,11 @@ def choose_layouts(facts: dict) -> dict:
             s2 -= 2
         if "title and content" in name or "标题和内容" in name:
             s2 += 3
-        if "vertical" in name or "竖排" in name:
-            s2 -= 5
-        if "section" in name or "chapter" in name:
+        if any(k in name for k in ("vertical", "竖排", "垂直")):
+            s2 -= 6
+        if "两栏" in name or "two content" in name or "comparison" in name or "比较" in name:
+            s2 -= 1
+        if "section" in name or "chapter" in name or "节" in name:
             s2 -= 2
         if s2 > ccs:
             ccs, best_content = s2, lay
@@ -343,11 +347,26 @@ def _pick_sub_ph(layout: dict):
     return None
 
 
+def box_rects(sw_in: float, sh_in: float) -> dict:
+    """按模板真实页面尺寸（英寸）计算版心矩形：16:9 与 4:3 等不同比例都不会越界。"""
+    sw = sw_in if sw_in > 1 else 13.333
+    sh = sh_in if sh_in > 1 else 7.5
+    return {
+        "cover_title": (0.075 * sw, 0.26 * sh, 0.85 * sw, 0.26 * sh),
+        "cover_sub": (0.11 * sw, 0.56 * sh, 0.78 * sw, 0.16 * sh),
+        "title": (0.05 * sw, 0.04 * sh, 0.90 * sw, 0.13 * sh),
+        "body_full": (0.05 * sw, 0.20 * sh, 0.90 * sw, 0.70 * sh),
+        "body_half": (0.05 * sw, 0.20 * sh, 0.44 * sw, 0.68 * sh),
+        "figure": (0.505 * sw, 0.21 * sh, 0.44 * sw, 0.50 * sh),
+    }
+
+
 def build(template: str, outline: dict, figures_dir: str, out_path: str,
           body_pt: float = 18, title_pt: float = 28, cover_title_pt: float = 36) -> dict:
     facts = pl.inspect_template_file(template)
     if not facts.get("valid"):
         raise RuntimeError(f"模板不可用: {facts.get('error')}")
+    rects = box_rects((facts.get("slide_width") or 0) / EMU, (facts.get("slide_height") or 0) / EMU)
     lays = choose_layouts(facts)
     cover_lay, content_lay = lays["cover"], lays["content"]
     if not cover_lay or not content_lay:
@@ -372,12 +391,16 @@ def build(template: str, outline: dict, figures_dir: str, out_path: str,
     slides = outline.get("slides", [])
     report = {"template": template, "layouts_used": [], "slides": [], "params": {
         "body_pt": body_pt, "title_pt": title_pt, "cover_title_pt": cover_title_pt,
-        "min_body_pt": body_pt, "min_title_pt": title_pt}, "warnings": [], "fit_adjusted": []}
+        "min_body_pt": body_pt, "min_title_pt": title_pt,
+        "slide_in": [round(facts.get("slide_width", 0) / EMU, 3),
+                     round(facts.get("slide_height", 0) / EMU, 3)],
+        "box_in": {k: [round(x, 3) for x in v] for k, v in rects.items()}},
+        "warnings": [], "fit_adjusted": []}
 
     n = len(slides)
     media_idx = 0
     for i, sl in enumerate(slides, 1):
-        is_cover = (sl.get("layout") == "cover") or (i == 1 and sl.get("role") == "封面")
+        is_cover = (sl.get("layout") == "cover") or (i == 1 and sl.get("role") in ("封面", "Cover"))
         lay = cover_lay if is_cover else content_lay
         layout_file = posixpath.basename(lay["part"])
         layout_target = f"../slideLayouts/{layout_file}"
@@ -390,8 +413,8 @@ def build(template: str, outline: dict, figures_dir: str, out_path: str,
         rec = {"slide": i, "layout": lay["name"], "role": sl.get("role", ""),
                "placeholder_title": False, "placeholder_body": False, "pictures": [], "issues": []}
         if is_cover:
-            tpos = (1.0, 1.95, 11.33, 1.95)
-            cover_txt, c_lines = fit_text_lines(sl.get("title", ""), 11.33, cover_title_pt, 3)
+            tpos = rects["cover_title"]
+            cover_txt, c_lines = fit_text_lines(sl.get("title", ""), tpos[2], cover_title_pt, 3)
             if c_lines > 3:
                 report["fit_adjusted"].append(f"slide {i}: 封面标题超 3 行，已截断保留前文")
             sid += 1
@@ -402,20 +425,22 @@ def build(template: str, outline: dict, figures_dir: str, out_path: str,
             rec["placeholder_title"] = True
             sub = sl.get("subtitle") or " · ".join(sl.get("bullets") or [])
             if cover_sub_ph and sub:
-                sub_txt, _ = fit_text_lines(sub, 10.33, 18, 2)
+                spos = rects["cover_sub"]
+                sub_txt, _ = fit_text_lines(sub, spos[2], 18, 2)
                 sid += 1
                 shapes.append(_sp_ph_xml(sid, "Subtitle 2", cover_sub_ph.get("type") or "subTitle",
                                          cover_sub_ph.get("idx") if cover_sub_ph else "1",
-                                         (1.5, 4.2, 10.33, 1.15), [sub_txt], 18, SUB_COLOR, align="ctr"))
+                                         spos, [sub_txt], 18, SUB_COLOR, align="ctr"))
                 rec["placeholder_body"] = True
             elif sub:
                 report["warnings"].append(f"slide {i}: 封面版式无副标题占位符，副标题未写入")
         else:
-            t_txt, t_lines = fit_text_lines(sl.get("title", ""), 12.0, title_pt, 2)
+            tt = rects["title"]
+            t_txt, t_lines = fit_text_lines(sl.get("title", ""), tt[2], title_pt, 2)
             if t_lines > 2:
                 report["fit_adjusted"].append(f"slide {i}: 标题超 2 行，已截断保留前文")
             sid += 1
-            shapes.append(_sp_ph_xml(sid, "Title 1", "title", None, (0.67, 0.32, 12.0, 0.95),
+            shapes.append(_sp_ph_xml(sid, "Title 1", "title", None, tt,
                                      [t_txt], title_pt, TITLE_COLOR, bold=True))
             rec["placeholder_title"] = True
             bullets = [b for b in (sl.get("bullets") or []) if str(b).strip()]
@@ -427,9 +452,9 @@ def build(template: str, outline: dict, figures_dir: str, out_path: str,
                     img_path = cand
                 else:
                     report["warnings"].append(f"slide {i}: 图片缺失 {fig_file}，该页仅保留文字")
+            bpos = rects["body_half"] if img_path else rects["body_full"]
             if bullets and content_body_ph:
-                body_w = 5.85 if img_path else 12.0
-                kept, dropped, trunc = fit_bullets(bullets, body_w, 5.32, body_pt)
+                kept, dropped, trunc = fit_bullets(bullets, bpos[2], bpos[3], body_pt)
                 if dropped or trunc:
                     report["fit_adjusted"].append(
                         f"slide {i}: 正文容器估算超限，丢弃末尾 {len(dropped)} 条"
@@ -438,12 +463,12 @@ def build(template: str, outline: dict, figures_dir: str, out_path: str,
                 shapes.append(_sp_ph_xml(sid, "Content Placeholder 2",
                                          content_body_ph.get("type"),
                                          content_body_ph.get("idx", "1"),
-                                         (0.67, 1.48, body_w, 5.32), kept, body_pt, BODY_COLOR, bullet=True))
+                                         bpos, kept, body_pt, BODY_COLOR, bullet=True))
                 rec["placeholder_body"] = True
             elif bullets and not content_body_ph:
                 sid += 1
                 shapes.append(_sp_ph_xml(sid, "Content TextBox", None, None,
-                                         (0.67, 1.48, 12.0, 5.32), bullets, body_pt, BODY_COLOR, bullet=True))
+                                         rects["body_full"], bullets, body_pt, BODY_COLOR, bullet=True))
                 report["warnings"].append(f"slide {i}: 正文版式无占位符，已用文本框降级并记录")
             if img_path:
                 data = open(img_path, "rb").read()
@@ -455,7 +480,7 @@ def build(template: str, outline: dict, figures_dir: str, out_path: str,
                 rid = f"rId{3 + len(rec['pictures'])}"
                 rels.append(f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/'
                             f'officeDocument/2006/relationships/image" Target="../media/fig{media_idx}.{ext}"/>')
-                box = fit_box((6.78, 1.62, 5.89, 3.75), dims)
+                box = fit_box(rects["figure"], dims)
                 sid += 1
                 shapes.append(_pic_xml(sid, rid, f"Picture {sid}", box,
                                        sl.get("figure_caption") or sl.get("title", "")))

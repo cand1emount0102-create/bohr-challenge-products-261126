@@ -151,6 +151,26 @@ for canon, names in SLOTS.items():
     for n in names:
         _SLOT_LOOKUP[_norm_key(n)] = canon
 
+# 未知字段名兜底：按字段名里的语义词根映射到已有真实值（契约名换了也不至于留空）
+FUZZY_SLOTS = (
+    # 先匹配语义更具体的字段（避免 presentation_notes / deck_notes 被误判为 deck）
+    (("speakernote", "notes", "script", "narration", "讲稿", "备注"), "speaker_notes"),
+    (("evidence", "citation", "locator", "sourcemap", "provenance", "证据", "定位"), "evidence_map"),
+    (("audit", "deviation", "compliance", "偏差", "合规"), "template_audit"),
+    (("verif", "selfcheck", "qcreport", "自检", "核验"), "verification"),
+    (("renderlog", "exportlog", "renderrecord", "导出", "渲染记录"), "render_log"),
+    (("preview", "renderedpreview", "renderfile", "pdf", "png", "预览"), "rendered_previews"),
+    (("slideplan", "pageplan", "outline", "plan", "大纲", "页级"), "slide_plan"),
+    (("deck", "pptx", "presentation", "slidefile", "演示", "幻灯"), "editable_deck"),
+    (("template", "模板", "master"), "template_used"),
+    (("summary", "abstract", "overview", "摘要", "概述"), "summary"),
+    (("status", "runstate", "状态"), "status"),
+    (("source", "reference", "来源"), "sources"),
+    (("uncert", "limitation", "不确定"), "uncertainty"),
+    (("change", "modification", "变更", "修改记录"), "changes"),
+    (("artifact", "deliverable", "文件", "产物"), "artifacts"),
+)
+
 
 def _lookup(name: str, values: dict):
     if name in values:
@@ -163,6 +183,9 @@ def _lookup(name: str, values: dict):
             return v, k
     if nk in _SLOT_LOOKUP:
         return None, _SLOT_LOOKUP[nk]
+    for toks, canon in FUZZY_SLOTS:
+        if canon in values and any(t in nk for t in toks):
+            return values[canon], canon
     return None, None
 
 
