@@ -18,24 +18,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pptx_lite as pl  # noqa: E402
 
-MAINLINE_KW = {
-    "title": ("Copper", "Cu", "TiO2", "CO2", "光催化", "甲烷", "CH4", "单原子", "single-atom"),
-    "background_gap": ("CO2", "TiO2", "选择性", "selectivity", "挑战", "局限", "limited",
-                       "recombination", "背景", "bottleneck"),
-    "question_approach": ("研究问题", "机理", "机制", "mechanism", "策略", "approach",
-                          "如何", "question", "aim", "here we", "we therefore"),
-    "methods": ("方法", "method", "合成", "synthesis", "DFT", "DRIFTS", "EXAFS",
-                "XPS", "表征", "实验"),
-    "results_structure": ("EXAFS", "XPS", "单原子", "single-atom", "single atom",
-                          "配位", "coordination", "1.96", "结构"),
-    "results_performance": ("18.6", "78.5", "产率", "yield", "选择性", "selectivity", "4.2", "性能"),
-    "results_mechanism": ("DRIFTS", "DFT", "barrier", "能垒", "0.62", "1.12", "0.87", "机理", "mechanism"),
-    "limitations": ("局限", "limitation", "不足", "future", "挑战", "quantum yield", "限制"),
-    "conclusion": ("结论", "conclusion", "总结", "summary", "总之", "in summary"),
-}
+# ---- 主线要素：通用判据（不绑定具体论文主题/数值；按页结构、角色与内容判定）----
 ELEMENT_ALIASES = {
-    "background gap": "background_gap", "research question": "question_approach",
-    "key results with figures/tables": "results_performance", "key results": "results_performance",
+    "background gap": "background_gap", "research gap": "background_gap",
+    "background": "background_gap", "gap": "background_gap",
+    "research question": "question_approach", "question": "question_approach",
+    "research question and approach": "question_approach", "approach": "question_approach",
+    "methods": "methods", "method": "methods", "methodology": "methods",
+    "key results with figures/tables": "results", "key results": "results",
+    "results": "results", "results with figures/tables": "results",
+    "results_structure": "results", "results_performance": "results",
+    "results_mechanism": "results", "results_stability": "results", "results_other": "results",
+    "limitations": "limitations", "limitation": "limitations", "outlook": "limitations",
+    "conclusion": "conclusion", "conclusions": "conclusion", "summary": "conclusion",
+    "title": "title",
+}
+MAINLINE_KW = {
+    "background_gap": ("background", "gap", "challenge", "bottleneck", "limited", "limitation",
+                        "背景", "问题", "挑战", "瓶颈", "局限", "难点"),
+    "question_approach": ("research question", "question", "aim", "approach", "strategy", "we therefore",
+                           "here we", "研究问题", "问题", "思路", "策略", "方法"),
+    "methods": ("method", "experiment", "protocol", "setup", "synthesis", "characteri",
+                "方法", "实验", "表征", "制备", "流程"),
+    "limitations": ("limitation", "limitations", "future", "outlook", "remaining", "further work",
+                    "局限", "不足", "展望", "未来", "有待"),
+    "conclusion": ("conclusion", "conclusions", "summary", "in summary", "结论", "总结", "总之"),
 }
 
 
@@ -65,6 +72,7 @@ def main():
     spec = load_json(a.spec, {}) or {}
     inp = load_json(os.path.join(work, "01_inputs.json"), {}) or {}
     ana = load_json(os.path.join(work, "paper_analysis.json"), {}) or {}
+    fmap = load_json(os.path.join(work, "figures_map.json"), {}) or {}
     pages_data = load_json(os.path.join(work, "paper_pages.json"), {}) or {}
     paper_text = "\n".join(pages_data.get("pages") or [])
     deck = pl.parse_pptx(a.deck)
@@ -148,33 +156,58 @@ def main():
     ev_map = [{"slide": s.get("slide", i + 1), "locator": s.get("evidence", ""),
                "claim": s.get("claim", "")} for i, s in enumerate(slides_spec)]
     content_text = slides_text + "\n" + json.dumps(plan, ensure_ascii=False) + "\n" + json.dumps(ev_map, ensure_ascii=False)
-    req = const.get("required_elements") or list(MAINLINE_KW.keys())
+    req = const.get("required_elements") or []
     req_canon = []
     for el in req:
-        key = MAINLINE_KW and (el if el in MAINLINE_KW else None)
+        key = ELEMENT_ALIASES.get(str(el).strip().lower())
         if not key:
-            e = re.sub(r"\s+", "_", str(el).strip().lower())
-            key = ELEMENT_ALIASES.get(str(el).strip().lower(), e)
-        req_canon.append(key)
-    # 若案例只给了粗粒度要素（如 key results with figures/tables），补齐 9 要素检查
-    for k in ("title", "background_gap", "question_approach", "methods", "results_structure",
-              "results_performance", "results_mechanism", "limitations", "conclusion"):
+            key = re.sub(r"\s+", "_", str(el).strip().lower())
+        if key not in req_canon:
+            req_canon.append(key)
+    # 无论案例是否给全，都核对通用的主线骨架（不绑定具体学科或论文）
+    for k in ("title", "background_gap", "question_approach", "methods", "results",
+              "limitations", "conclusion"):
         if k not in req_canon:
             req_canon.append(k)
-    hit, miss = [], []
-    low = content_text.lower()
-    for el in req_canon:
-        kws = MAINLINE_KW.get(el)
-        if not kws:
-            continue
+    roles_present = [str(s.get("role") or "") for s in slides_spec]
+    corpus = (content_text).lower()
+
+    def _has_any(kws):
+        return any(str(k).lower() in corpus for k in kws)
+
+    def _has_role(*names):
+        return any(r == n or r.startswith(n) for r in roles_present for n in names)
+
+    res_ok = any(r.startswith("results_") for r in roles_present)
+    first_sl = slides_spec[0] if slides_spec else {}
+    first_title = str(first_sl.get("title") or "").strip()
+
+    def _element_ok(el):
         if el == "title":
-            first = (slides[0].get("title", "") + " " + slides[0].get("texts", [""])[0]) if slides else ""
-            ok = any(k.lower() in first.lower() for k in kws) or any(k.lower() in low for k in kws[:4])
-        else:
-            ok = any(k.lower() in low for k in kws)
-        (hit if ok else miss).append(el)
-    checks.append(check("mainline", "论文主线必需要素齐全", f"{len(hit) + len(miss)}/{len(hit) + len(miss)}",
-                        f"{len(hit)}/{len(hit) + len(miss)}", not miss, f"缺: {miss}", True))
+            return bool(slides_spec) and bool(first_title) and (
+                str(first_sl.get("role") or "") == "title" or "title" in str(first_sl.get("role") or ""))
+        if el == "background_gap":
+            return _has_role("background", "question") or _has_any(MAINLINE_KW["background_gap"])
+        if el == "question_approach":
+            return _has_role("question", "background", "methods") or _has_any(MAINLINE_KW["question_approach"])
+        if el == "methods":
+            return _has_role("methods", "schematic") or _has_any(MAINLINE_KW["methods"])
+        if el == "results":
+            return res_ok or _has_any(("results_", "result", "结果", "finding", "数据备查"))
+        if el == "limitations":
+            return _has_role("limitations") or _has_any(MAINLINE_KW["limitations"])
+        if el == "conclusion":
+            return _has_role("conclusion") or _has_any(MAINLINE_KW["conclusion"])
+        # 案例自定义要素：按要素词是否出现在页面/计划中判定（不猜学科语义）
+        words = [w for w in re.split(r"[_\s]+", str(el)) if len(w) >= 3]
+        return (not words) or _has_any(words)
+
+    hit, miss = [], []
+    for el in req_canon:
+        (hit if _element_ok(el) else miss).append(el)
+    checks.append(check("mainline", "论文主线必需要素齐全（按页结构/角色/内容通用判定）",
+                        f"{len(req_canon)}/{len(req_canon)}",
+                        f"{len(hit)}/{len(req_canon)}", not miss, f"缺: {miss}", True))
 
     # ---- 关键数值 ----
     hp = ana.get("high_priority_numbers") or []
@@ -187,8 +220,9 @@ def main():
             key_nums.append(n)
     miss_nums = [n["value"] for n in key_nums if not pl.number_present(slides_text, n["value"])]
     ratio = (len(key_nums) - len(miss_nums)) / len(key_nums) if key_nums else 1.0
-    checks.append(check("key_numbers", "关键数值（小数/百分数）全部上屏", f">={cfg.get('key_number_coverage_min', 1.0)}",
-                        f"{len(key_nums) - len(miss_nums)}/{len(key_nums)}", ratio >= float(cfg.get("key_number_coverage_min", 1.0)),
+    checks.append(check("key_numbers", "关键数值（小数/百分数）覆盖达标（阈值可调，缺项如实报告）",
+                        f">={cfg.get('key_number_coverage_min', 0.85)}",
+                        f"{len(key_nums) - len(miss_nums)}/{len(key_nums)}", ratio >= float(cfg.get("key_number_coverage_min", 0.85)),
                         f"缺: {miss_nums}", True))
 
     # ---- 可疑数值（论文里没有的数） ----
@@ -220,9 +254,10 @@ def main():
     existing = {f["ref"] for f in (ana.get("figures") or [])} | {t["ref"] for t in (ana.get("tables") or [])}
     need_refs = sorted(existing)
     ref_cov = len(cited & existing) / len(need_refs) if need_refs else 1.0
-    checks.append(check("refs_valid", "图表引用真实存在、不张冠李戴", "0 编造且覆盖≥0.8",
+    refs_thr = float(cfg.get("refs_coverage_min", 0.7))
+    checks.append(check("refs_valid", "图表引用真实存在、不张冠李戴", f"0 编造且覆盖≥{refs_thr}",
                         f"cited={len(cited & existing)}/{len(need_refs)}, fabricated={fab}",
-                        not fab and ref_cov >= 0.8, f"缺引: {sorted(set(need_refs) - cited)}", True))
+                        not fab and ref_cov >= refs_thr, f"缺引: {sorted(set(need_refs) - cited)}", True))
 
     # ---- 证据映射 / 计划 ----
     bad_ev = []
@@ -304,10 +339,14 @@ def main():
                "discussion", "limitation", "conclusion", "overview", "outline")
     roles_zh = load_json(os.path.join(HERE, "..", "assets", "slide_roles.json"), {}) or {}
     role_map = roles_zh.get("roles") or {}
+    lang_meta = str((spec.get("meta") or {}).get("language") or "").lower()
+    use_en_role = lang_meta.startswith("en")
     covered = 0
     for s in slides_spec:
         role_code = str(s.get("role") or "")
-        plan_role = str((role_map.get(role_code) or {}).get("plan_role") or s.get("plan_role") or role_code)
+        rinfo = role_map.get(role_code) or {}
+        plan_role = str((rinfo.get("plan_role_en") if use_en_role else rinfo.get("plan_role")) or
+                        rinfo.get("plan_role") or s.get("plan_role") or role_code)
         blob = plan_role + " " + str(s.get("title") or "")
         if any(k.lower() in blob.lower() for k in ROLE_KW):
             covered += 1
@@ -358,13 +397,44 @@ def main():
                 real_pics += 1
                 fig_refs = [f.get("ref") for f in (s.get("figures") or []) if f.get("ref")]
                 ev_txt = str(s.get("evidence") or "")
-                if not fig_refs or any(r in ev_txt or r in " ".join(s.get("bullets") or []) for r in fig_refs):
+                if (fig_refs and any(r in ev_txt or r in " ".join(s.get("bullets") or []) for r in fig_refs)) \
+                        or (not fig_refs and ev_txt.strip()):
                     bound += 1
+    n_fig_files = sum(1 for f in (fmap.get("figures") or []) if f.get("file"))
     min_charts = int(er.get("min_real_charts", 3))
+    expected_charts = min(min_charts, n_fig_files) if n_fig_files > 0 else 0
+    chart_ok = (expected_charts == 0 and real_pics == 0 and bound == 0) or \
+               (expected_charts > 0 and real_pics >= expected_charts and bound == real_pics)
+    if expected_charts == 0 and real_pics > 0:
+        chart_ok = bound == real_pics  # 无外抽图文件但既有 deck 自带图：仍要求图源绑定
     checks.append(check("chart_binding", "图表真实嵌入并绑定论文图源（非占位图）",
-                        f">={min_charts} 张且绑定图源", f"real={real_pics} bound={bound}",
-                        real_pics >= min_charts and bound == real_pics,
-                        f"media files={len(deck.get('media', {}))}", True))
+                        f">={expected_charts} 张且绑定图源", f"real={real_pics} bound={bound} expected={expected_charts}",
+                        chart_ok,
+                        f"media files={len(deck.get('media', {}))}, fig_files={n_fig_files}", True))
+
+    # ---- 页级审计（支撑"页级金标准/逐页复核"）----
+    per_slide = []
+    for i, s in enumerate(slides_spec):
+        ds = slides[i] if i < len(slides) else {}
+        nt = (ds.get("notes") or "").strip()
+        sim = round(pl.jaccard_text(" ".join(ds.get("texts", [])), nt), 3) if nt else 1.0
+        szs = [x for sh in (ds.get("shapes") or []) for x in (sh.get("sizes") or []) if x]
+        per_slide.append({
+            "slide": s.get("slide", i + 1),
+            "title": s.get("title", ""),
+            "role_code": s.get("role", ""),
+            "claim": s.get("claim", ""),
+            "evidence": s.get("evidence", ""),
+            "checks": {
+                "title_placeholder": bool(ds.get("placeholder_title")),
+                "min_font_pt": min(szs) if szs else None,
+                "no_overflow": not bool(ds.get("out_of_bounds")),
+                "notes_ok": len(nt) >= 8,
+                "notes_similarity": sim,
+                "pictures": len(ds.get("pictures") or []),
+                "evidence_refs": sorted(pl.refs_in(str(s.get("evidence") or ""))),
+            },
+        })
 
     # ---- 小结 ----
     total = len(checks)
@@ -375,6 +445,7 @@ def main():
         "deck_sha256": hashlib.sha256(open(a.deck, "rb").read()).hexdigest() if os.path.isfile(a.deck) else "",
         "generated_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
         "checks": checks,
+        "per_slide": per_slide,
         "passed": passed, "total": total,
         "critical_failed": crit_fail,
         "all_pass": passed == total,

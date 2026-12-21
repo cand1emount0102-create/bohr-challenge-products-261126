@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import zipfile
 from datetime import datetime
@@ -194,8 +195,16 @@ def main():
     if not slides:
         sys.exit("deck_spec 为空：没有可生成的幻灯片")
     template = a.template or (spec.get("meta") or {}).get("template") or ""
+    synth_warn = ""
     if not template or not os.path.isfile(template):
-        sys.exit(f"模板不存在: {template}")
+        # 模板缺失/不可用：合成内置默认 16:9 模板兜底（不中止；交付时由 warnings 提示降级）
+        import mini_template
+        try:
+            template = mini_template.build_default_template(
+                os.path.join(os.path.dirname(os.path.abspath(a.spec)), "default_template.pptx"))
+            synth_warn = "未提供可用模板：使用内置合成的默认 16:9 模板（仅 Title Slide / Title and Content）"
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f"模板不存在且默认模板合成失败: {template} ({e})")
     notes_master_src = a.notes_master or os.path.join(HERE, "..", "assets", "notes_master.json")
     out = os.path.abspath(a.out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -272,8 +281,28 @@ def main():
     # 主题
     theme = tf.get("theme") or {}
     latin = theme.get("minor") or (cfg.get("fonts") or {}).get("latin_fallback", "Calibri")
-    ea = theme.get("ea") or (cfg.get("fonts") or {}).get("ea_fallback", "Microsoft YaHei")
+
+    def pick_cjk_font(theme_ea):
+        """主题未指定 east-asian 字体时，按平台可用字体挑选中文回退（Linux 沙箱常无 Microsoft YaHei）。"""
+        if theme_ea:
+            return theme_ea
+        cands = (cfg.get("fonts") or {}).get("ea_fallbacks_cross_platform") or \
+            ["Microsoft YaHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "SimSun"]
+        if os.name == "nt":
+            return cands[0]
+        try:
+            r = subprocess.run(["fc-list", ":", "family"], capture_output=True, timeout=15)
+            avail = r.stdout.decode("utf-8", "replace").lower()
+            for c in cands:
+                if c.lower() in avail:
+                    return c
+        except Exception:  # noqa: BLE001
+            pass
+        return cands[0]
+
+    ea = pick_cjk_font(theme.get("ea"))
     colors = cfg.get("colors", {})
+    cap_color = colors.get("caption", "595959")
     dk2 = (theme.get("colors") or {}).get("dk2", "")
     title_color = dk2 if re.fullmatch(r"[0-9a-fA-F]{6}", dk2 or "") else colors.get("title", "1F3864")
     body_color = colors.get("body", "333333")
@@ -283,6 +312,7 @@ def main():
     g_body = geom.get("body", [0.67, 1.75, 12.0, 4.95])
     g_body_pic = geom.get("body_with_picture", [0.67, 1.75, 4.95, 4.95])
     g_pic = geom.get("picture", [5.85, 1.95, 6.75, 3.797])
+    g_cap = geom.get("figure_caption", [5.85, 5.82, 6.75, 0.85])
     g_ctitle = geom.get("cover_title", [0.85, 1.75, 11.63, 1.95])
     g_csub = geom.get("cover_subtitle", [1.0, 3.95, 11.33, 1.5])
     cands = cfg.get("body_pt_candidates", [20, 19, 18, 17, 16])
@@ -297,7 +327,7 @@ def main():
         return [r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy]
 
     g_title, g_body, g_body_pic, g_pic = map(sx_rect, (g_title, g_body, g_body_pic, g_pic))
-    g_ctitle, g_csub = map(sx_rect, (g_ctitle, g_csub))
+    g_ctitle, g_csub, g_cap = map(sx_rect, (g_ctitle, g_csub, g_cap))
 
     # ---- 清掉模板样例页与旧备注页 ----
     for n in list(parts):
@@ -377,6 +407,8 @@ def main():
     img_counter = 0
     report_slides = []
     warnings = []
+    if synth_warn:
+        warnings.append(synth_warn)
     layout_map_notes = {}
 
     for idx, sl in enumerate(slides, 1):
@@ -468,6 +500,25 @@ def main():
                 shapes.append(pic_xml(sid, rid_img, f"Picture {sid}", [px, py, pw, ph], descr))
                 sid += 1
                 slide_meta["pictures"] = 1
+                # 可见图注：图号 + 原题注（截断到两行内），与图片同页便于核对编号/题注
+                cap_raw = re.sub(r"\s+", " ", str(primary_pic.get("caption") or "")).strip()
+                if cfg.get("show_figure_caption", True) and (cap_raw or primary_pic.get("ref")):
+                    cap_pt = max(int(cfg.get("caption_pt", 16)), min_body)
+                    lang_meta = str((spec.get("meta") or {}).get("language") or "zh").lower()
+                    prefix = "图注 | " if lang_meta.startswith("zh") else "Caption | "
+                    label = prefix + " ".join(x for x in (str(primary_pic.get("ref") or "").strip(), cap_raw) if x)
+                    cap_cap = int(g_cap[2] * 92 / (cap_pt * 0.62)) * 2
+                    if len(label) > cap_cap:
+                        cut = label[: max(8, cap_cap - 1)]
+                        if " " in cut:
+                            sp = cut.rfind(" ")
+                            if sp >= max(8, cap_cap // 2):  # 尽量在词边界截断（仅中/英长图注）
+                                cut = cut[:sp]
+                        label = cut.rstrip(" ,;，；:：-–—(") + "…"
+                    shapes.append(sp_xml(sid, "Figure Caption", None, None, g_cap,
+                                         [para_xml(label, cap_pt, False, cap_color, latin, ea)]))
+                    sid += 1
+                    slide_meta["caption"] = label
                 if len(figs) > 1:
                     warnings.append(f"slide {idx}: 仅嵌入首张图 {primary_pic.get('ref')}，其余 {len(figs) - 1} 张未排入")
             if not bullets and not primary_pic:
