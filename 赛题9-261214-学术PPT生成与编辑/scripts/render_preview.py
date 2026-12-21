@@ -187,7 +187,7 @@ def builtin_pdf(spec, out_pdf):
         out += f"{off:010d} 00000 n \n".encode()
     out += (f"trailer\n<< /Size {len(objs) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref}\n%%EOF\n").encode()
     open(out_pdf, "wb").write(bytes(out))
-    return {"backend": "builtin-minimal-pdf", "tool": "q8 builtin PDF writer",
+    return {"backend": "builtin-minimal-pdf", "tool": "q9 builtin PDF writer",
             "command": "builtin_pdf(spec)"}, "无 LibreOffice/PowerPoint：使用内置轻量 PDF 兜底（不嵌入中文与图片，仅保证可打开与页数）"
 
 
@@ -258,7 +258,7 @@ def main():
         "backend": info["backend"],
         "tool": info["tool"],
         "command": info.get("command", ""),
-        "version": "q8-render-v1",
+        "version": "q9-render-v2",
         "deck": deck.replace("\\", "/"),
         "deck_slides": doc.get("slide_count", 0),
         "files": [o["path"] for o in outputs],
@@ -266,7 +266,8 @@ def main():
         "pdf_pages": pdf_info["pages"],
         "pages_match": pdf_info["pages"] == doc.get("slide_count", 0),
         "fonts": fonts,
-        "font_policy": "latin 用模板主题 minor 字体，中文用 Microsoft YaHei（未安装时由 Office 回退）",
+        "font_policy": "latin 用模板主题 major/minor 字体；东亚字体优先模板主题 ea，缺失时按平台探测可用 CJK 字体（Windows: Microsoft YaHei；Linux/macOS: fc-list 首个可用候选），渲染机缺字时由渲染器回退",
+        "fonts_used": fonts,
         "generated_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
         "duration_sec": round(time.time() - t0, 2),
         "warnings": warnings,

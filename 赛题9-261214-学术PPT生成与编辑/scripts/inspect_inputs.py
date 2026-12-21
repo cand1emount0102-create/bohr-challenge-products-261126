@@ -268,11 +268,24 @@ def main():
                {"source": csrc, "case_id": case.get("case_id") or case.get("id") or "",
                 "fields": contract})
 
-    # ---- 输入定位 ----
+    # ---- 输入定位（键名兼容多套命名，均按真实文件存在性解析） ----
     inp = case.get("inputs") or {}
-    paper = resolve_path(a.paper, bases) or resolve_path(inp.get("paper") or inp.get("pdf"), bases)
-    template = resolve_path(a.template, bases) or resolve_path(inp.get("template"), bases)
-    figures_dir = resolve_path(a.figures_dir, bases) or resolve_path(inp.get("figures_dir") or inp.get("figures"), bases)
+    if not isinstance(inp, dict):
+        inp = {}
+
+    def first_path(keys):
+        for k in keys:
+            v = inp.get(k)
+            if isinstance(v, str) and resolve_path(v, bases):
+                return resolve_path(v, bases)
+        return None
+
+    paper = resolve_path(a.paper, bases) or first_path(
+        ("paper", "pdf", "paper_pdf", "manuscript", "paper_file", "source_pdf", "article", "input_paper"))
+    template = resolve_path(a.template, bases) or first_path(
+        ("template", "template_pptx", "pptx_template", "slide_template", "template_file", "template_path"))
+    figures_dir = resolve_path(a.figures_dir, bases) or first_path(
+        ("figures_dir", "figures", "fig_dir", "images_dir", "image_dir", "figures_path", "assets_dir"))
     if not figures_dir:
         for k in ("fig_dir", "images_dir", "image_dir", "figures_path", "assets_dir"):
             if resolve_path(inp.get(k), bases):
@@ -311,19 +324,33 @@ def main():
                     figures_dir = os.path.abspath(cand)
                     break
 
-    starting_deck = (resolve_path(a.starting_deck, bases) if a.starting_deck else None) or \
-        (resolve_path(inp.get("starting_deck"), bases) if inp.get("starting_deck") else None)
+    _start_keys = ("starting_deck", "starting_slides", "existing_deck", "base_deck", "draft_deck",
+                   "start_deck", "deck_in", "input_deck", "previous_deck")
+    starting_deck = (resolve_path(a.starting_deck, bases) if a.starting_deck else None) or first_path(_start_keys) or \
+        (resolve_path(case.get("starting_deck"), bases)
+         if isinstance(case.get("starting_deck"), str) and resolve_path(case.get("starting_deck"), bases) else None)
     if not template and starting_deck:
         template = starting_deck  # 就地编辑：以原 deck 的 master/theme/layout 为基底
     # ---- 模板事实 ----
     tpl_info = {"available": False, "error": "未找到模板 pptx"}
+    template_synthetic = False
     if template and os.path.isfile(template):
         try:
             tpl_info = pptx_lite.template_info(template)
         except Exception as e:  # noqa: BLE001
             tpl_info = {"available": False, "error": f"模板解析失败: {e}"}
-    else:
-        warnings.append("未找到模板 pptx，将使用默认 16:9 布局")
+    if not (template and os.path.isfile(template)) or not tpl_info.get("available"):
+        # 未找到模板（或模板无法解析）：合成内置默认 16:9 模板作版式基底，并如实记录降级
+        try:
+            import mini_template
+            syn = mini_template.build_default_template(os.path.join(work, "default_template.pptx"))
+            template = syn
+            template_synthetic = True
+            tpl_info = pptx_lite.template_info(syn)
+            warnings.append("未找到可用模板 pptx：已合成内置默认 16:9 模板（仅 Title Slide / Title and Content 版式）作为基底，"
+                            "未能继承原模板页脚/主题/版式，需人工复核")
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"未找到模板 pptx，且默认模板合成失败: {e}")
     write_json(os.path.join(work, "02_template.json"), {"path": template or "", **tpl_info})
 
     # ---- 论文文本 ----
@@ -350,9 +377,11 @@ def main():
         "paper": paper or "",
         "template": template or "",
         "figures_dir": figures_dir or "",
-        "starting_deck": starting_deck or next((p for p in sorted(glob.glob(os.path.join(input_dir, "**", "*.pptx"), recursive=True))
-                                   if "template" not in os.path.basename(p).lower()
-                                   and "sample" not in os.path.basename(p).lower()), None) or "",
+        "starting_deck": starting_deck or next(
+            (p for p in sorted(glob.glob(os.path.join(input_dir, "**", "*.pptx"), recursive=True))
+             if "template" not in os.path.basename(p).lower()
+             and "sample" not in os.path.basename(p).lower()
+             and os.path.abspath(p) != os.path.abspath(template or "__none__")), None) or "",
         "expected_outputs_note": "output_contract 字段在运行时读取；result.json 必须覆盖全部字段并带 case_id",
         "contract_fields": contract_names,
         "constraints": constraints,
@@ -360,6 +389,7 @@ def main():
                           "chars": sum(len(p) for p in pages)},
         "template_info": {"available": bool(tpl_info.get("available")),
                           "by": os.path.basename(template) if template else "",
+                          "synthetic": template_synthetic,
                           "slide_width": tpl_info.get("slide_width", 0),
                           "slide_height": tpl_info.get("slide_height", 0),
                           "layouts": tpl_info.get("layout_names", []),
@@ -371,7 +401,7 @@ def main():
                   "soffice": bool(shutil.which("soffice") or shutil.which("libreoffice")),
                   "python": sys.version.split()[0], **tools},
         "warnings": warnings,
-        "status": "success" if (paper and template and pages) else "partial",
+        "status": "success" if (paper and template and pages and not template_synthetic) else "partial",
     }
     write_json(os.path.join(work, "01_inputs.json"), inputs)
     print(f"[inspect_inputs] case={case_path or '-'} paper={paper or '-'} template={template or '-'}")
