@@ -6,8 +6,8 @@
 - 不适用：无材料的纯问答；需要外部知识补数或因果推断；把缺失值推断成真实观测；出版级排版。
 
 ## 依赖与安装
-- Python 3.13；`pandas`、`numpy`、`scipy`、`matplotlib`、`pyyaml`。
-- 无需要联网的组件；绘图 backend 固定 Agg。若字体缺失，按 `configs/defaults.yaml` 的 `plot.font_family` 降级，并在步骤记录写 `tool_missing`，不声称使用不存在的字体。
+- Python 3.12+（实测 3.13）；统计必需 `pandas`、`numpy`、`scipy`、`pyyaml`；绘图首选 `matplotlib`（Agg backend，DejaVu Sans 字体，默认 180 dpi）。
+- 无需要联网的组件。matplotlib 缺失/失败时 `plot_figure.py` 返回 `tool_missing`，pipeline 自动改用纯标准库 `chart_engine.py` 生成 SVG+真 PNG，并在 `uncertainty` 与 `figure_manifest.json` 如实记录降级原因，不声称用了不存在的后端。
 - 所有相对路径用 `pathlib` / `os.path` 解析，不写死盘符；容器内路径为 `/input`、`/app/work`、`/app/output`。
 
 ## 完整调用步骤
@@ -74,3 +74,9 @@ python scripts/feedback.py --feedback /app/work/feedback.md --out /app/work/feed
 - **图组**：除 SVG 主图外生成 PNG 预览与 `figure_manifest.json`；二进制只在 `/app/output`。
 - **语义契约填充**：`contract_adapter.py` 按字段名与 description 关键词把真实产物填进契约槽位（steps/report/figures/traceability/stats/descriptive/correlation/regression/quality_checks 等），`_contract_report.json` 会列出 `semantic_filled`。
 
+## v6 增强（2026-12-23）
+- **首选标注图**：`plot_figure.py` 以 matplotlib 生成箱线图（IQR、中位线、均值菱形、确定性抖动散点、所绘观测的均值参考线）或直方图（均值/中位数线），带标题、字段名轴标目、分组 n、统计方法/p 值/效应量说明与图例文字；同时保存可编辑 SVG 与高分辨率 PNG。参考线图例写 `plotted mean`，不把全表均值误当成图中样本均值。
+- **分组与版式**：分组图只画 `comparison.groups` 中 n≥`min_group_n` 且真正进入检验的组，数值组名按数值排序；分组为空的行只进入有定义的总体描述，n 不足组只做描述统计。13 组的 Concrete 最终图有 995 个散点，副标题 n=995，报告另列整体描述 n=1005。组多时自动加宽并旋转 42° 的刻度，长组名旋转 15° 并增高画布、加大底部留白，避免轴标题压住脚注；降级 `chart_engine.py` 使用同一分组范围与排序。
+- **降级透明**：无 matplotlib 的本地环境自动落到 `chart_engine.py`，图和 PNG 仍真实可看；manifest 写明 backend/method/fallback_reason。
+- **结果精简**：`result.json` 不再把 stats/traceability 以十余个别名重复展开，仅保留契约字段与 summary/source/uncertainty/changes/quality_checks 等通用元数据；完整中间结果在同目录独立 JSON 中。自定义契约的图字段如 `figure_paths` 也能被 `verify.py` 的 `collect_figures` 和 `auto_run` 摘要识别；最终 `status` 由步骤和自检共同决定，重建契约字段不会覆盖失败状态。
+- **检验 n 可审计**：`stats.json` 的 `comparison.n_total` 是实际进入检验的观测数（Concrete 995），`n_input` 是有效分组输入数（997），`excluded_groups` 列少样本组（`["1.0"]`），报告、副标题与图形同源。

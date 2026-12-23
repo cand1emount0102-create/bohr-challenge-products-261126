@@ -94,8 +94,9 @@ def write_readme(path: str, stats: dict, summary: dict, figure_info: dict, seed:
 CSV/XLSX 表格与可选 SQLite 库的多步骤科研分析：导入、清洗、统计、作图、报告。
 
 ## 依赖
-Python 3.13、pandas、numpy、scipy、pyyaml；**绘图不需要 matplotlib**，
-由 `chart_engine.py` 用标准库 zlib/struct 确定性生成 SVG + 真 PNG。matplotlib 仅作可选美化。
+Python 3.13、pandas、numpy、scipy、pyyaml；绘图**首选 matplotlib** 输出带完整标题、刻度、
+图例说明与统计注释的 SVG + PNG。若运行环境缺少 matplotlib，自动降级到 `chart_engine.py`
+（纯标准库 zlib/struct）生成确定性 SVG + 真 PNG，并在 `uncertainty` 与 `figure_manifest.json` 中注明。
 `auto_run.py` 为零参数一键入口，自动定位 case/材料目录/输出目录。
 
 ## 示例（本次实跑，不是平台正式案例）
@@ -103,7 +104,7 @@ Python 3.13、pandas、numpy、scipy、pyyaml；**绘图不需要 matplotlib**�
 python scripts/pipeline.py --case <case.json> --out <本目录> --work <work目录> \\
   --config configs/defaults.yaml --seed {seed}
 ```
-`pipeline_snapshot.py` 是本次执行的脚本快照，`figure_code.py` 是生成 `figure1.svg` 的代码。
+`pipeline_snapshot.py` 是本次执行的脚本快照，`figure_code.py` 是本次实际生效绘图后端的脚本。
 分析列：{stats.get('value')}；分组列：{stats.get('group') or '无'}；
 原始行数：{summary.get('raw_rows')}；保留：{summary.get('kept_rows')}；删除：{summary.get('dropped_rows')}。
 seed={seed}，所有随机散点抖动由该 seed 决定。
@@ -114,7 +115,8 @@ seed={seed}，所有随机散点抖动由该 seed 决定。
 - `analysis_report.md`：可交回报告；`traceability.json`：报告数字 → 步骤 → 数据行账本。
 - `clean_table.csv` / `change_log.csv` / `rules.json` / `stats.json`：可复算材料。
 - `sqlite_checks.json`：SQLite 规则表越界检查；无库时说明不适用。
-- `figure1.svg` / `figure_code.py`：图与绘图代码；`verification.json`：五项交付前自检。
+- `figure1.svg` / `figure1.png` / `figure_manifest.json`：主图、PNG 预览、绘图后端清单；
+  `figure_code.py`：实际生效的绘图后端代码；`verification.json`：五项交付前自检。
 
 ## 边界与异常处理
 只标缺失不插补；不补造科学数据；不把真值 0 当缺失。以下情况会显式降级并在步骤里标记：
@@ -231,41 +233,105 @@ def main():
              "work/06_stats.json")
     uncertainty += stats.get("uncertainty") or []
 
-    # Step 5 作图：确定性引擎优先（纯标准库出 SVG + 真 PNG，不依赖 matplotlib）
+    # Step 5 作图：matplotlib 首选（完整坐标轴/标注/统计注释）；不可用时
+    # 自动降级纯标准库 chart_engine，并把降级原因写进 uncertainty 与 manifest。
     plot_out = os.path.join(out, "figure1.svg")
     png_out = os.path.join(out, "figure1.png")
     try:
-        shutil.copyfile(os.path.join(HERE, "chart_engine.py"), os.path.join(out, "figure_code.py"))
-        proc = subprocess.run([sys.executable, os.path.join(HERE, "chart_engine.py"),
-                               "--stats", os.path.join(work, "06_stats.json"),
-                               "--clean", os.path.join(work, "05_clean_table.csv"),
-                               "--out", plot_out, "--png-out", png_out],
-                              capture_output=True, text=True, timeout=120)
-        info = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
-        if proc.returncode != 0 or not os.path.isfile(plot_out):
-            raise RuntimeError(proc.stderr[-500:] or "确定性绘图未产出 SVG")
+        code_target = os.path.join(out, "figure_code.py")
+        stats_arg = os.path.join(work, "06_stats.json")
+        clean_arg = os.path.join(work, "05_clean_table.csv")
+
+        def _last_json(stdout: str) -> dict:
+            if not stdout.strip():
+                return {}
+            try:
+                return json.loads(stdout.strip().splitlines()[-1])
+            except Exception:
+                return {}
+
+        info: dict = {}
+        primary_failure = ""
+        try:
+            proc = subprocess.run([sys.executable, os.path.join(HERE, "plot_figure.py"),
+                                   "--stats", stats_arg, "--clean", clean_arg,
+                                   "--out", plot_out, "--png-out", png_out,
+                                   "--code-out", code_target, "--config", cfg_path,
+                                   "--seed", str(seed)],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            info = _last_json(proc.stdout)
+            if proc.returncode != 0:
+                primary_failure = f"matplotlib 绘图进程退出码 {proc.returncode}: {proc.stderr[-300:]}"
+            elif not os.path.isfile(plot_out):
+                primary_failure = "matplotlib 绘图未产出 SVG"
+            elif info.get("tool_missing"):
+                primary_failure = info["tool_missing"]
+        except Exception as e:
+            primary_failure = f"{type(e).__name__}: {e}"
+
+        if primary_failure:
+            # 主后端不可用：如实记录原因，然后降级到纯标准库引擎。
+            fb = subprocess.run([sys.executable, os.path.join(HERE, "chart_engine.py"),
+                                 "--stats", stats_arg, "--clean", clean_arg,
+                                 "--out", plot_out, "--png-out", png_out],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            if fb.returncode != 0 or not os.path.isfile(plot_out):
+                raise RuntimeError(f"主后端不可用（{primary_failure}）；降级后端也失败：{fb.stderr[-500:] or '未产出 SVG'}")
+            fb_info = _last_json(fb.stdout)
+            fb_info.update({"backend": "stdlib_chart_engine", "fallback_reason": primary_failure,
+                            "matplotlib_version": info.get("matplotlib_version", "")})
+            info = fb_info
+            shutil.copyfile(os.path.join(HERE, "chart_engine.py"), code_target)
+            uncertainty.append({"item": "plot_backend",
+                                "reason": f"matplotlib 不可用或失败（{primary_failure}）；已改用纯标准库 chart_engine 生成 SVG+PNG",
+                                "action": "fallback_used"})
+
         has_png = os.path.isfile(png_out) and os.path.getsize(png_out) > 100
+        if primary_failure == "" and not has_png:
+            # matplotlib 出了 SVG 但 PNG 写出异常：保留更好的 SVG，仅补一个真实 PNG 预览。
+            alt_png = os.path.join(work, "06_fallback_preview.png")
+            try:
+                subprocess.run([sys.executable, os.path.join(HERE, "chart_engine.py"),
+                                "--stats", stats_arg, "--clean", clean_arg,
+                                "--out", os.path.join(work, "06_fallback_preview.svg"),
+                                "--png-out", alt_png], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                if os.path.isfile(alt_png) and os.path.getsize(alt_png) > 100:
+                    shutil.copyfile(alt_png, png_out)
+                    has_png = True
+                    info["png_backend"] = "stdlib_chart_engine_preview_only"
+            except Exception:
+                pass
         if not has_png:
             uncertainty.append({"item": "figure_png", "reason": "PNG 未生成或过小",
                                 "action": "svg_only"})
+        png_bytes = info.get("png_bytes") or (os.path.getsize(png_out) if has_png else 0)
+        backend = info.get("backend") or ("matplotlib" if str(info.get("method", "")).startswith("matplotlib") else "stdlib_chart_engine")
+        manifest = {"svg": "figure1.svg", "png": "figure1.png" if has_png else None,
+                    "svg_bytes": os.path.getsize(plot_out) if os.path.isfile(plot_out) else 0,
+                    "png_bytes": png_bytes,
+                    "backend": backend,
+                    "method": info.get("method", "deterministic_svg_png"),
+                    "matplotlib_version": info.get("matplotlib_version", ""),
+                    "dpi": (cfg.get("plot") or {}).get("dpi", 180) if backend == "matplotlib" else None,
+                    "groups": info.get("groups") or [], "n_points": info.get("n_points"),
+                    "caption": info.get("caption", ""),
+                    "subtitle": info.get("subtitle", ""),
+                    "fallback_reason": info.get("fallback_reason", "")}
         with open(os.path.join(out, "figure_manifest.json"), "w", encoding="utf-8") as f:
-            json.dump({"svg": "figure1.svg", "png": "figure1.png" if has_png else None,
-                       "png_bytes": info.get("png_bytes", 0),
-                       "groups": info.get("groups") or [], "n_points": info.get("n_points"),
-                       "subtitle": info.get("subtitle", ""), "method": info.get("method", "deterministic")},
-                      f, ensure_ascii=False, indent=2)
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+        backend_label = "matplotlib 标注图" if backend == "matplotlib" else "chart_engine 纯标准库降级图"
         add_step(steps, "05_viz", "作图", "ok",
                  "work/06_stats.json + work/05_clean_table.csv",
-                 "由统计结果确定性生成 SVG 主图与真 PNG 预览（纯标准库光栅化，不依赖 matplotlib）；"
-                 "轴标目含字段名与单位，图注含 n/方法/p 值",
+                 "首选 matplotlib 由统计结果生成带标题/轴标目/刻度/图例说明的 SVG 主图与高分辨率 PNG 预览；"
+                 "缺少 matplotlib 时如实记录并自动降级到 chart_engine 纯标准库引擎。图中 n、p 值、效应量只取自 stats.json。",
                  f"figure1.svg；组数 {len(info.get('groups') or [])}；点数 {info.get('n_points')}；"
-                 f"PNG={'有' if has_png else '无'}({info.get('png_bytes', 0)} bytes)；"
+                 f"PNG={'有' if has_png else '无'}({png_bytes} bytes)；后端 {backend}（{backend_label}）；"
                  f"方法 {info.get('method', 'unknown')}；{info.get('subtitle', '')}",
                  "output/figure1.svg; output/figure1.png; output/figure_code.py; output/figure_manifest.json")
     except Exception as e:
         info = {"subtitle": "绘图失败，未生成图", "ylabel": "value"}
         uncertainty.append({"item": "figure", "reason": f"{type(e).__name__}: {e}", "action": "tool_missing_or_failed"})
-        add_step(steps, "05_viz", "作图", "failed", "work/06_stats.json", "确定性 SVG+PNG 绘图",
+        add_step(steps, "05_viz", "作图", "failed", "work/06_stats.json", "matplotlib 首选 / chart_engine 降级的 SVG+PNG 绘图",
                  f"绘图失败：{e}", "output/figure_code.py")
 
     # Step 6 报告 + 账本
@@ -326,7 +392,7 @@ def main():
             json.dump(obj, f, ensure_ascii=False, indent=2, default=str)
 
     vcmd = [sys.executable, os.path.join(HERE, "verify.py"), "--output", out, "--work", work]
-    v = subprocess.run(vcmd, capture_output=True, text=True)
+    v = subprocess.run(vcmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if v.returncode != 0:
         shutil.copyfile(os.path.join(out, "verification.json"), os.path.join(work, "verification_attempt1.json"))
         add_step(steps, "09_verify", "自检", "partial", "result.json + traceability.json + 产物清单",
@@ -338,16 +404,19 @@ def main():
             json.dump(result, f, ensure_ascii=False, indent=2, default=str)
         with open(os.path.join(out, "steps.json"), "w", encoding="utf-8") as f:
             json.dump(steps, f, ensure_ascii=False, indent=2)
-        v = subprocess.run(vcmd, capture_output=True, text=True)
+        v = subprocess.run(vcmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     # 用真实自检结果回填契约里的 quality_checks 槽位，并同步最终状态
     try:
         verification = json.load(open(os.path.join(out, "verification.json"), encoding="utf-8"))
     except Exception:
         verification = {"status": "unavailable"}
+    final_status = "success" if v.returncode == 0 and all(s["status"] == "ok" for s in steps) else "partial"
     values["quality_checks"] = verification
-    values["status"] = result.get("status", prelim)
+    values["status"] = final_status
     values["steps"] = steps
     result, creport = build_result(case, values, artifacts, ctx["contract"] or {})
+    # 即使自定义契约没有 status 字段，通用状态也必须与自检结果一致。
+    result["status"] = final_status
     for name, obj in (("result.json", result), ("_contract_report.json", creport)):
         with open(os.path.join(out, name), "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, indent=2, default=str)

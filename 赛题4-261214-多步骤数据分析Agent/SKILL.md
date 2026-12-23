@@ -78,17 +78,18 @@ python scripts/auto_run.py
 - 输出 `work/06_stats.json`，`sources` 指向清洗表与具体行。
 
 ### Step 5 · 作图（可复核）
-- **首选 `scripts/chart_engine.py`**：纯标准库（zlib+struct 手写 PNG 编码器），由统计结果确定性生成 SVG 主图 **和真 PNG 位图预览**，不依赖 matplotlib。分组数据画箱线图 + 均值 ±SD + 散点，无分组画直方图；轴标目含字段名与单位（未知写 `unit unknown`）。
-- 同一组几何量同时输出 SVG 与 PNG，二者同源、可复算；PNG 是运行时产物（不进提交包），供检查器打开预览。图注写清 n、分组、误差定义、检验方法与 p 值，全部取自 `work/06_stats.json`。
-- 把实际执行的 `chart_engine.py` 复制到 `output/figure_code.py`，`pipeline.py` 快照写到 `output/pipeline_snapshot.py`，保证他人可重跑。
-- 若 `--png-out` 未产出或过小，记 `uncertainty=figure_png` 并保留 SVG，不虚构 PNG。若容器装有 matplotlib，可作为可选美化后端，但主链不依赖它。
+- **首选 `scripts/plot_figure.py`（matplotlib Agg 后端）**：由统计结果生成有标题、y 轴刻度与网格、分组 n、方法/p 值/效应量注释、图例说明的箱线图（无分组时直方图）；同时保存可编辑 SVG 与高分辨率真 PNG（默认 180 dpi）。分组箱线图叠加确定性抖动散点、中位线与均值菱形，全部从 `work/06_stats.json` 与清洗表读取，不在绘图阶段重新做推断。
+- **只画真正进入检验的观测**：分组范围取 `comparison.groups` 中 `n >= min_group_n` 的组，数值组名按数值升序；分组为空的行不得画成假类别，少样本组只保留在描述统计与 `excluded_groups` 中。副标题 n、散点数、箱体与参考线同口径：参考线取所绘观测的均值并标 `plotted mean`，全清洗表 `overall` 均值只在统计结果和报告中另报。组数多于 6 时加宽画布并旋转 42° 刻度，组长超过 12 字符时旋转 15° 并增高画布、加大底部留白；出图后核查刻度、轴标题、图例与脚注不重叠，不把标签糊成一团的 PNG 当作合格预览。
+- **matplotlib 不可用时自动降级**：pipeline 捕获 `tool_missing` 后调用 `scripts/chart_engine.py`（纯标准库 zlib/struct）生成确定性 SVG + 真 PNG，并在 `uncertainty` 记 `plot_backend`、在 `figure_manifest.json` 记后端和降级原因。不能把降级图说成 matplotlib 产物。
+- `output/figure_manifest.json` 记录实际后端、方法、点数、n/统计注释、SVG/PNG 字节数；`output/figure_code.py` 是本次实际生效后端的脚本快照，`pipeline.py` 快照写到 `output/pipeline_snapshot.py`，保证他人可重跑。
+- 若 PNG 未产出或过小，补真实预览仍失败则记 `uncertainty=figure_png` 并保留 SVG，不虚构 PNG；PNG 是运行时预览产物，不进 Skill 源码包。
 
 ### Step 6 · 报告、账本与交付
 - `scripts/build_report.py` 只用 `work/06_stats.json` + 步骤记录生成 `output/analysis_report.md`；正文数字由代码 f-string 回填，不手敲。
 - 同一过程生成 `output/traceability.json`：每个数字 → `step_id` → 结果字段 → `source_file#row_id/source_line`；报告末尾附"数字出处"小节。
 - 用 `scripts/contract_adapter.py` 对齐真实契约：先精确/别名匹配，再按字段名+description 做语义槽位填充（steps/report/figures/traceability/stats/descriptive/correlation/regression/quality_checks 等），最后按类型安全兜底；写 `/app/output/result.json` 与 `_contract_report.json`，空缺字段如实标注。
-- `scripts/verify.py` 跑五项自检 → `output/verification.json`；不过则把 `status` 改回 `partial`。
-- 输出清单：`result.json` / `analysis_report.md` / `clean_table.csv` / `figure1.svg` / `figure_code.py` / `pipeline_snapshot.py` / `steps.json` / `traceability.json` / `verification.json` / `README.md` / `change_log.csv` / `rules.json` / `stats.json` / `sqlite_checks.json`（无库时省略）。
+- `scripts/verify.py` 跑五项自检 → `output/verification.json`；图件检查通过 `collect_figures` 从当次契约结果的真实字段（如 `figures` 或语义槽位 `figure_paths`）按扩展名收集路径并验证文件存在。最终状态由步骤状态和自检共同决定；任一步 failed/partial 或自检不过，重建契约字段后仍必须写 `partial`，不得被默认值或覆盖写回 `success`。
+- 输出清单：`result.json` / `analysis_report.md` / `clean_table.csv` / `figure1.svg` / `figure1.png` / `figure_manifest.json` / `figure_code.py` / `pipeline_snapshot.py` / `steps.json` / `traceability.json` / `verification.json` / `README.md` / `change_log.csv` / `rules.json` / `stats.json` / `sqlite_checks.json`（无库时省略）。`result.json` 只保留契约字段与少量通用元数据，避免同一大对象以多个别名重复。
 
 ## 4. 脚本与文件分工
 
@@ -98,12 +99,12 @@ python scripts/auto_run.py
 | `scripts/profile_inputs.py` | 文件盘点、编码探测、角色推断 | 编码全失败 → `failed` 步骤 + `uncertainty` |
 | `scripts/clean_table.py` | 规则执行 + 变更日志 + 行数守恒 | 规则字段不存在 → 跳过该条并记 `rule_skipped` |
 | `scripts/analyze.py` | 前提校验、统计、效应量与 CI | 样本不足/除零 → 只出描述统计并标 `partial` |
-| `scripts/chart_engine.py` | 纯标准库确定性生成 SVG + 真 PNG | PNG 未生成 → 记 `uncertainty`，保留 SVG |
+| `scripts/chart_engine.py` | 纯标准库降级后端：确定性生成 SVG + 真 PNG，使用与主后端相同的检验组范围与数值排序 | 仅在 matplotlib 不可用/失败时由 pipeline 调用；PNG 未生成 → 记 `uncertainty`，保留 SVG |
 | `scripts/auto_run.py` | 零参数一键入口：自动定位 case/材料/输出并编排 | case 找不到 → 写 `status=failed` 的 result + 诊断 |
-| `scripts/plot_figure.py` | 可选 matplotlib 美化后端（主链不依赖） | matplotlib 缺失 → 由 chart_engine 兜底 |
+| `scripts/plot_figure.py` | **首选** matplotlib 标注图后端，输出 SVG + 高分辨率 PNG，只绘实际检验组并自动适配多组/长标签 | matplotlib 缺失 → 如实记 `tool_missing`，由 chart_engine 兜底 |
 | `scripts/build_report.py` | 数字回填报告 + 证据账本 | 账本字段缺失 → 对应句子改为"待核验"，不填猜测数 |
 | `scripts/contract_adapter.py` | 动态对齐 output_contract | 契约缺失 → 只写通用字段 + 报告注明 |
-| `scripts/verify.py` | 五项交付前自检 | 任一项不过 → 返回非零，pipeline 将状态降为 partial |
+| `scripts/verify.py` | 五项交付前自检，图件路径从真实契约字段动态收集 | 任一项不过 → 返回非零，pipeline 将状态降为 partial |
 
 ## 5. 异常处理（逐条给动作，不许沉默）
 

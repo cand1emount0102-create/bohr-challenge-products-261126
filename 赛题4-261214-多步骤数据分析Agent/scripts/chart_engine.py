@@ -46,7 +46,18 @@ def _read_values(stats_path, clean_path):
             except (KeyError, TypeError, ValueError):
                 continue
             buckets.setdefault(g, []).append(v)
-        groups = sorted(buckets)
+        def _group_order(g):
+            try:
+                return (0, float(g))
+            except (TypeError, ValueError):
+                return (1, str(g))
+        groups = sorted(buckets, key=_group_order)
+        comp_groups = comp.get("groups") or {}
+        min_group_n = int(comp.get("min_group_n") or 3)
+        if comp_groups:
+            eligible = [g for g in groups if g in comp_groups and len(buckets[g]) >= min_group_n]
+            if eligible:
+                groups = eligible
         vals = [buckets[g] for g in groups]
     else:
         for r in rows:

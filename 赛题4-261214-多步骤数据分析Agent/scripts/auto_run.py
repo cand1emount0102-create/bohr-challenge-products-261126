@@ -122,7 +122,7 @@ def main():
     cmd = [sys.executable, os.path.join(HERE, "pipeline.py"),
            "--case", case_path, "--out", out, "--work", work,
            "--config", cfg, "--data-root", data_root, "--seed", str(a.seed)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     print(proc.stdout)
     if proc.stderr:
         print(proc.stderr, file=sys.stderr)
@@ -138,9 +138,18 @@ def main():
 
     with open(result_path, encoding="utf-8") as f:
         result = json.load(f)
+    figures = []
+    for value in result.values():
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, str) and item.lower().endswith((".svg", ".png", ".jpg", ".jpeg", ".webp", ".pdf", ".html", ".gif")) and item not in figures:
+                    figures.append(item)
+    step_list = next((value for value in result.values()
+                      if isinstance(value, list) and value
+                      and all(isinstance(s, dict) and "step_id" in s for s in value)), [])
     summary = {"case": case_path, "out": out, "work": work,
                "status": result.get("status"), "result": result_path,
-               "figures": result.get("figures"), "steps": len(result.get("steps") or [])}
+               "figures": figures, "steps": len(step_list)}
     print("[auto_run] DONE " + json.dumps(summary, ensure_ascii=False))
     sys.exit(proc.returncode)
 

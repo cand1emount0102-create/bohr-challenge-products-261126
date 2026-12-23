@@ -59,7 +59,10 @@ def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
         groups[str(g)] = {"desc": describe(sub[value]),
                           "rows": _rows(sub[value])}
     usable = {k: v for k, v in groups.items() if v["desc"]["n"] >= min_n}
-    out = {"groups": groups, "n_total": int(len(work)), "k": len(usable),
+    n_analyzed = int(sum(v["desc"]["n"] for v in usable.values()))
+    out = {"groups": groups, "n_total": n_analyzed, "k": len(usable),
+           "n_input": int(len(work)), "min_group_n": min_n,
+           "excluded_groups": [k for k in groups if k not in usable],
            "alpha": alpha, "assumptions": {}, "method": "描述统计", "status": "ok"}
     if len(usable) < 2:
         out.update({"status": "partial", "reason": "可用组少于 2 或每组样本不足，只做描述统计"})
@@ -87,6 +90,7 @@ def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
     normal_ok = all(v.get("pass") is True for k, v in out["assumptions"].items() if k.startswith("normality_"))
     var_ok = out["assumptions"].get("equal_variance", {}).get("pass") is True
     all_arr = np.concatenate(arrays)
+    assert len(all_arr) == out["n_total"], "检验样本数必须与 n_total 一致"
     grand = float(np.mean(all_arr))
     try:
         if len(arrays) == 2:
@@ -124,7 +128,9 @@ def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
     except Exception as e:
         out.update({"status": "partial", "reason": f"检验执行失败（{type(e).__name__}）：{e}"})
     out["interpretation"] = (
-        f"{group} 共 {len(usable)} 组、n={len(work)}；选择 {out['method']}（前提：正态={normal_ok}，方差齐={var_ok}）。"
+        f"{group} 共 {len(usable)} 组、n={out['n_total']} 进入检验"
+        f"（输入 {out['n_input']} 条；n<{min_n} 的组 {out['excluded_groups'] or '无'} 仅作描述、不参与检验）；"
+        f"选择 {out['method']}（前提：正态={normal_ok}，方差齐={var_ok}）。"
         f"p={format_p(out.get('p_value'))}；效应量 {out.get('effect_size', {}).get('type', '-')}="
         f"{format_p(out.get('effect_size', {}).get('value'))}。"
     )
