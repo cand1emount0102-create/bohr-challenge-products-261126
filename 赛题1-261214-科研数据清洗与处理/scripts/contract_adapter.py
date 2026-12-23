@@ -48,7 +48,8 @@ CONTRACT_KEYS = (
     "required_outputs", "requiredOutputs", "result_contract", "resultContract",
 )
 # 视为"契约描述载体"的字段名，用于从 task.md 的 JSON 代码块里捞
-FIELD_SPEC_KEYS = ("fields", "properties", "outputs", "required", "items", "schema")
+FIELD_SPEC_KEYS = ("fields", "properties", "outputs", "required", "items", "schema",
+                   "file_map", "fileMap", "files", "required_files")
 
 
 def _iter_nodes(obj, depth=0):
@@ -105,8 +106,13 @@ def _normalize_contract(raw) -> dict:
                 "enum": spec.get("enum"),
             }
         else:
-            out[name] = {"type": str(spec) if isinstance(spec, str) else _guess_type(spec),
-                         "required": True, "desc": "", "enum": None}
+            if isinstance(spec, str):
+                t = spec.strip()
+                if not re.fullmatch(r"(string|number|integer|boolean|array|object|file|path|text)", t, re.I):
+                    t = "string"
+            else:
+                t = _guess_type(spec)
+            out[name] = {"type": t, "required": True, "desc": "", "enum": None}
 
     if isinstance(raw, list):
         for item in raw:
@@ -116,13 +122,27 @@ def _normalize_contract(raw) -> dict:
                 name = item.get("name") or item.get("field") or item.get("key") or item.get("id")
                 add(name, item)
     elif isinstance(raw, dict):
-        # 可能是 {"fields": {...}} 包装
+        # 组合式契约：{"files"/"file_map": {...}, "fields"/"properties": {...}}
+        # 或单一包装：{"fields": {...}} / {"file_map": {...}}
+        combo = {}
+        for k in ("file_map", "fileMap", "files", "required_files", "output_files", "outputs"):
+            v = raw.get(k)
+            if isinstance(v, dict):
+                for fn, fv in v.items():
+                    combo[fn] = fv
         inner = None
         for k in FIELD_SPEC_KEYS:
+            if k in ("file_map", "fileMap", "files", "required_files", "output_files", "outputs"):
+                continue
             if isinstance(raw.get(k), (dict, list)):
                 inner = raw[k]
                 break
-        if inner is not None and not any(k in raw for k in ("type", "required")):
+        has_field_level = any(k in raw for k in ("type", "required"))
+        if combo and not has_field_level:
+            if inner is not None:
+                combo.update({k: v for k, v in _normalize_contract(inner).items() if k not in combo})
+            return _normalize_contract(combo)
+        if inner is not None and not has_field_level:
             return _normalize_contract(inner)
         for name, spec in raw.items():
             add(name, spec)

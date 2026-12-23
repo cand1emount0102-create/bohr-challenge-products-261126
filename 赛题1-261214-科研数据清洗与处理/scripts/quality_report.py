@@ -101,6 +101,8 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     tokens = _load_tokens(work)
 
     values = load_json_maybe(os.path.join(work, "values.clean.json"))
+    parsed_inputs = load_json_maybe(os.path.join(work, "parsed_inputs.json"))
+    id_fields = set(parsed_inputs.get("id_like_fields") or [])
     accounting = load_json_maybe(os.path.join(work, "row_accounting.json"))
     profile = load_json_maybe(os.path.join(work, "profile.json"))
     unit_map = load_json_maybe(os.path.join(out, "unit_mapping.json"))
@@ -134,9 +136,15 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     field_stats = []
     for j, name in enumerate(header):
         cnt = Counter()
+        is_id = name in id_fields
         for r in rows:
-            st, _, _ = classify_cell(r[j] if j < len(r) else "", tokens)
-            cnt[st] += 1
+            raw = r[j] if j < len(r) else ""
+            if is_id:
+                # 标识列按文本处理（"001" 不做数值化；不计入数值/真值0）
+                cnt["blank" if strip_text(raw) == "" else "text"] += 1
+            else:
+                st, _, _ = classify_cell(raw, tokens)
+                cnt[st] += 1
         n = len(rows) or 1
         n_nd = sidecar_state_by_field[(name, "ND")]
         n_lod = sidecar_state_by_field[(name, "<LOD")]
@@ -156,10 +164,11 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     for j, name in enumerate(header):
         f = next((x for x in field_stats if x["field"] == name), {})
         obs = []
-        for r in rows:
-            st, dec, _ = classify_cell(r[j] if j < len(r) else "", tokens)
-            if dec is not None:
-                obs.append(float(dec))
+        if name not in id_fields:
+            for r in rows:
+                st, dec, _ = classify_cell(r[j] if j < len(r) else "", tokens)
+                if dec is not None:
+                    obs.append(float(dec))
         item = {"field": name, "n_rows": len(rows), "n_observed": len(obs),
                 "n_missing": f.get("n_missing", 0), "n_true_zero": f.get("n_true_zero", 0)}
         if obs:
@@ -295,10 +304,11 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     for j, name in enumerate(header):
         f = next((x for x in field_stats if x["field"] == name), {})
         n_num = 0
-        for r in rows:
-            st, _, _ = classify_cell(r[j] if j < len(r) else "", tokens)
-            if st in ("number", "true_zero"):
-                n_num += 1
+        if name not in id_fields:
+            for r in rows:
+                st, _, _ = classify_cell(r[j] if j < len(r) else "", tokens)
+                if st in ("number", "true_zero"):
+                    n_num += 1
         handoff.append({
             "field": name,
             "n_usable": n_num,
@@ -423,6 +433,11 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
         L.append(f"- 源表结构：表头在第 {tm.get('header_line')} 行；"
                  f"跳过说明行 {len(tm.get('preamble') or [])} 行、全空行 {len(tm.get('blank_rows_skipped') or [])} 行"
                  + (f"；多 sheet 时选用 `{tm.get('sheet_chosen')}`" if tm.get("sheet_chosen") else ""))
+        enc = tm.get("encoding")
+        if isinstance(enc, dict) and enc.get("encoding"):
+            L.append(f"- 源表编码：`{enc.get('encoding')}`（BOM={bool(enc.get('bom'))}，"
+                     f"替换字符 {enc.get('replacement_chars')}，NUL 字节 {enc.get('nul_bytes', 0)}）"
+                     + ("，已按解码质量选优并审计。" if enc.get("bom") or enc.get("nul_bytes") else "，解码后审计无异常。"))
     L.append("")
 
     L.append("## 1. 字段级问题清单")
@@ -451,6 +466,11 @@ def build(work: str, out: str, case: dict | None = None) -> dict:
     L.append(f"| 录入缺失 (blank) | 转写时漏填/空串 | {totals['blank']} | 保持为空，登记行号 |")
     L.append(f"| 真值 0 | 物理上真实的 0（如未掺矿渣） | {totals['true_zero']} | **原值保留**，不当缺失 |")
     L.append("")
+    sentinel_n = sum(1 for s_ in states_log if str(s_.get("rule_id", "")) == "R03")
+    if sentinel_n:
+        L.append(f"> 第五类单列（不计入上表四态）：哨兵/非法数值（如 -999）共 **{sentinel_n}** 个单元格，"
+                 f"按 R03 判为非法并转为 ND 置空（raw_value 保留在 `missing_states.csv`）。")
+        L.append("")
     if totals["nd"] + totals["lod"] + totals["blank"] == 0:
         L.append("本案例四态中只有「真值 0」出现；ND/<LOD/录入缺失 计数为 0 是**实测结果**，不是漏查。")
         L.append("")

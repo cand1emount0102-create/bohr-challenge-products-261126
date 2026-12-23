@@ -22,6 +22,11 @@
  11. 同量纲双向换算（mg/L、µg/L、mg/m³、µg/m³、µg/mL 任意方向）
  12. 输入发现：带 qc/precision/units 等词的数据表仍判 table（不被误判为字典/规则）
  13. 字典未写单位时从表头括号（如 "conc (mg/L)"）兜底提取目标单位
+ 14. 标识列保留前导零（"001" 不被数值化成 1，不进数值异常/统计）
+ 15. UTF-16（BOM）与无 BOM UTF-16 文件可正确解码
+ 16. Unicode 科学计数（1.2×10⁻³、1.2 x 10^-3）与括号单位（12.5 (mg/L)）解析
+ 17. 单位列（每行 unit 列）在单测量列时生效，双向换算并留痕
+ 18. 契约组合写法（file_map + fields）可归一并落位
 
 用法
 ----
@@ -39,6 +44,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import align_contract  # noqa: E402
 import clean_pipeline  # noqa: E402
 import discover_inputs  # noqa: E402
 import profile_table  # noqa: E402
@@ -262,6 +268,81 @@ def case_header_unit_fallback(tmp):
     check("header_unit_fallback", ok, f"清洗表 {got}（期望 1500 µg/L→1.5 mg/L）")
 
 
+def case_id_leading_zero(tmp):
+    t, d, w, o = (os.path.join(tmp, f) for f in ("id.csv", "id.json", "idw", "ido"))
+    _csv(t, ["sample_id", "value", "station"],
+         [["001", "10.5", "007"], ["002", "12.0", "008"], ["003", "-999", "009"]])
+    json.dump({"units": {"value": "mg/L"}}, open(d, "w", encoding="utf-8"))
+    r = clean_pipeline.run(t, w, o, dictionary_path=d)
+    rows = r["clean_rows"]
+    ok = ([x[0] for x in rows] == ["001", "002", "003"]
+          and [x[2] for x in rows] == ["007", "008", "009"]
+          and rows[2][1] == ""
+          and not r["outliers"])
+    check("id_leading_zero_preserved", ok,
+          f"清洗表 {rows}（期望标识列 001/002/003 与前导零保留；value 列 -999→空）")
+
+
+def case_utf16(tmp):
+    t1 = os.path.join(tmp, "u16bom.csv")
+    t2 = os.path.join(tmp, "u16nobom.csv")
+    body = "sample,浓度\nS1,3.5\nS2,4.1\n"
+    with open(t1, "wb") as fh:
+        fh.write(body.encode("utf-16"))           # 带 BOM
+    with open(t2, "wb") as fh:
+        fh.write(body.encode("utf-16-le"))        # 无 BOM
+    d1, d2 = read_table(t1), read_table(t2)
+    ok = (d1["header"] == ["sample", "浓度"] and len(d1["rows"]) == 2
+          and d2["header"] == ["sample", "浓度"] and len(d2["rows"]) == 2
+          and "16" in str(d1["meta"].get("encoding", {}).get("encoding"))
+          and "16" in str(d2["meta"].get("encoding", {}).get("encoding")))
+    check("utf16_encoding_detected", ok,
+          f"BOM→{d1['meta'].get('encoding', {}).get('encoding')}；无 BOM→{d2['meta'].get('encoding', {}).get('encoding')}；"
+          f"表头 {d1['header']} / {d2['header']}")
+
+
+def case_unicode_sci_and_bracket_unit(tmp):
+    from cleanlib import parse_number
+    d1, i1 = parse_number("1.2×10⁻³")
+    d2, i2 = parse_number("2.5 x 10^2 mg/L")
+    d3, i3 = parse_number("12.5 (mg/L)")
+    d4, i4 = parse_number("1 234,5 µg/L")
+    ok = (str(d1) == "0.0012" and d2 == 250 and i2.get("unit") == "mg/L"
+          and d3 is not None and str(d3) == "12.5" and i3.get("unit") == "mg/L"
+          and d4 is not None and str(d4) == "1234.5")
+    check("unicode_scientific_and_bracket_unit", ok,
+          f"1.2×10⁻³→{d1}；2.5 x 10^2 mg/L→{d2} {i2.get('unit')}；12.5 (mg/L)→{d3} {i3.get('unit')}；1 234,5→{d4}")
+
+
+def case_unit_column(tmp):
+    t, d, w, o = (os.path.join(tmp, f) for f in ("uc.csv", "uc.json", "ucw", "uco"))
+    _csv(t, ["sample", "concentration", "unit"],
+         [["S1", "1500", "µg/L"], ["S2", "2.0", "mg/L"], ["S3", "3.2", "lbs"]])
+    json.dump({"units": {"concentration": "mg/L"}}, open(d, "w", encoding="utf-8"))
+    r = clean_pipeline.run(t, w, o, dictionary_path=d)
+    got = [row[1] for row in r["clean_rows"]]
+    um = r["unit_records"]
+    ok = (got == ["1.5", "2.0", "3.2"] and len(um["conversions"]) == 1
+          and um["conversions"][0]["row_id"] == 1 and len(um["refused"]) == 1
+          and um["refused"][0]["src_unit"] == "lbs")
+    check("unit_column_single_measurement", ok,
+          f"清洗表数值 {got}；换算 {len(um['conversions'])} 次（1500 µg/L→1.5 mg/L）；拒绝 {len(um['refused'])} 次")
+
+
+def case_contract_file_map(tmp):
+    case = {"case_id": "fm", "output_contract": {
+        "file_map": {"cleaned_table": {"type": "string"}},
+        "fields": {"quality_report": {"type": "string"}}}}
+    vals = {"cleaned_table": "clean_table.csv", "quality_report": "quality_report.md",
+            "status": "success"}
+    res, rep = align_contract.build(case, vals, tmp, [])
+    ok = (res.get("cleaned_table") == "clean_table.csv"
+          and res.get("quality_report") == "quality_report.md"
+          and not rep.get("defaulted_by_type"))
+    check("contract_file_map_fields", ok,
+          f"输出 {res.get('cleaned_table')!r} / {res.get('quality_report')!r}，默认补 {rep.get('defaulted_by_type')}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
@@ -294,6 +375,16 @@ def main():
     case_table_with_qc_words(tmp)
     print("\n[13] 表头括号单位兜底")
     case_header_unit_fallback(tmp)
+    print("\n[14] 标识列保留前导零")
+    case_id_leading_zero(tmp)
+    print("\n[15] UTF-16 编码")
+    case_utf16(tmp)
+    print("\n[16] Unicode 科学计数 / 括号单位")
+    case_unicode_sci_and_bracket_unit(tmp)
+    print("\n[17] 单位列换算（单测量列）")
+    case_unit_column(tmp)
+    print("\n[18] 契约 file_map+fields")
+    case_contract_file_map(tmp)
 
     n_fail = sum(1 for r in RESULTS if not r["pass"])
     print(f"\n结果: {len(RESULTS) - n_fail}/{len(RESULTS)} 通过")
