@@ -20,6 +20,7 @@ import datetime as _dt
 import json
 import math
 import os
+import re
 import sys
 from collections import Counter, defaultdict
 
@@ -91,6 +92,92 @@ def _sd(xs: list[float]) -> float | None:
     return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1))
 
 
+def _hdr_tokens(s) -> set[str]:
+    t = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(s))
+    return {x for x in re.findall(r"[a-z0-9]+", t.casefold()) if x}
+
+
+def _hdr_norm(s) -> str:
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(s).casefold())
+
+
+def harmonize_schema(cols: list[str], dictionary: dict, headerless: bool = False) -> tuple[list[str], dict, list[str]]:
+    """表头/列名与数据字典字段对齐（如 xls 长表头 → 字典键），并从表头括号提取明确单位与显示名。
+    只做列名映射与元数据补全，不改任何单元格数值。"""
+    fields = dictionary.setdefault("fields", {})
+    units = dictionary.setdefault("units", {})
+    keys = [k for k in fields.keys()]
+    notes: list[str] = []
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    if headerless and keys and len(keys) == len(cols):
+        if not any(c in fields for c in cols) and not any(
+                _hdr_norm(c) in {_hdr_norm(k) for k in keys} for c in cols):
+            for c, k in zip(cols, keys):
+                mapping[c] = k
+                used.add(k)
+        else:
+            notes.append("无表头且首行数值：按字典字段顺序对齐列名")
+    elif keys:
+        for c in cols:
+            if c in fields and c in keys:
+                used.add(c)
+                continue
+            cn, ct = _hdr_norm(c), _hdr_tokens(c)
+            cand = [k for k in keys if k not in used and _hdr_norm(k) == cn]
+            if len(cand) == 1:
+                mapping[c] = cand[0]; used.add(cand[0]); continue
+            best = None
+            for k in keys:
+                if k in used:
+                    continue
+                kt = _hdr_tokens(k)
+                if not kt:
+                    continue
+                # 字典字段的每个词元都出现在表头（按词元或连续串均算命中）
+                if not all((x in ct) or (_hdr_norm(x) in cn) for x in kt):
+                    continue
+                score = (len(kt & ct), -len(kt), len(k))
+                if best is None or score > best[0]:
+                    best = (score, k)
+            if best:
+                mapping[c] = best[1]; used.add(best[1])
+    # 应用改名（重名冲突则保留原名）
+    newcols: list[str] = []
+    for c in cols:
+        nk = mapping.get(c, c)
+        if nk != c and nk in newcols:
+            mapping.pop(c, None); nk = c
+        newcols.append(nk)
+    # 为每列补齐来自表头的显示名/单位（字典已有值优先）
+    for old, new in zip(cols, newcols):
+        clean_lab, hdr_unit = V.parse_header_label_unit(old)
+        ent = fields.get(new)
+        if not isinstance(ent, dict):
+            ent = {}
+        if new not in fields:
+            if clean_lab and (clean_lab != new or hdr_unit):
+                ent = {"unit": hdr_unit, "label": clean_lab, "label_en": clean_lab, "label_zh": None,
+                       "categories": None, "type": None, "description": ""}
+                if hdr_unit:
+                    ent["unit_source"] = "table_header"
+                    units[new] = hdr_unit
+                fields[new] = ent
+        else:
+            if not ent.get("unit") and hdr_unit:
+                ent["unit"] = hdr_unit
+                ent["unit_source"] = "table_header"
+                units.setdefault(new, hdr_unit)
+            if clean_lab and clean_lab != new and not ent.get("label_en") and \
+                    (not ent.get("label") or ent.get("label") == new):
+                ent["label_en"] = clean_lab
+    if mapping:
+        notes.append("表头与字典字段对齐：" + "；".join(f"{k} → {v}" for k, v in mapping.items()))
+    if headerless and not mapping:
+        notes.append("无表头数据：未找到可对齐的数据字典字段，列名保留为 column_1..N")
+    return newcols, mapping, notes
+
+
 def prepare(work_dir: str, keep_duplicates: bool = False) -> dict:
     work_dir = os.path.abspath(work_dir)
     inv = V.read_json(os.path.join(work_dir, "00_inventory.json"), {})
@@ -107,6 +194,11 @@ def prepare(work_dir: str, keep_duplicates: bool = False) -> dict:
     rows = tb.get("rows") or []
     locs = tb.get("locators") or [f"R{i + 1}" for i in range(len(rows))]
     notes: list[str] = list(tb.get("notes") or [])
+    schema_map: dict[str, str] = {}
+    if cols and rows:
+        cols, schema_map, schema_notes = harmonize_schema(cols, dictionary, bool(tb.get("headerless")))
+        notes.extend(schema_notes)
+        V.write_json(os.path.join(work_dir, "data_dictionary.json"), dictionary)
     if not cols or not rows:
         report = {"status": "failed", "reason": "空表或无可读数据行", "source": main["path"],
                   "notes": notes, "raw_rows": 0, "analysis_rows": 0, "columns": []}
@@ -405,6 +497,7 @@ def prepare(work_dir: str, keep_duplicates: bool = False) -> dict:
         "notes": notes,
         "profile": profile,
         "columns": cols,
+        "schema_harmonization": {"renamed": schema_map, "headerless": bool(tb.get("headerless"))},
     })
     print(f"[prepare] {main['path']}: 原始 {n} 行 → 分析 {len(kept_idx)} 行（去重 {len(dropped)} 行）；"
           f"缺失 blank={sum(1 for m in missing_cells if m['state']=='blank')} "

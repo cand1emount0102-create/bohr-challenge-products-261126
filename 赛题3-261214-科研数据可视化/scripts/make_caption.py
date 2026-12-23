@@ -479,7 +479,9 @@ def make_caption_text(plan: dict, stats: dict, prep: dict, meta: dict, enc: dict
     L.append("**导出与可读性：** "
              f"输出 SVG（矢量，文字保持为可编辑文本层）、PNG（{meta.get('png_dpi', 300)} dpi，300 dpi 以上满足投稿位图要求）与 PDF（TrueType 字体嵌入）；"
              f"画布 {fm[0]:.0f}×{fm[1]:.0f} mm（单栏/双栏宽度匹配），最小字号 {plan['style']['min_font_pt']} pt、最小线宽 {plan['style']['min_linewidth_pt']} pt；"
-             f"配色为 {T.PALETTE_NAME}，并以标记形状/线型/纹理冗余编码，灰度打印与红绿色觉障碍下可辨（色差实测见 verification.json）。\n")
+             f"配色为 {T.PALETTE_NAME}，并以标记形状/线型/纹理冗余编码，灰度打印与红绿色觉障碍下可辨（色差实测见 verification.json）；"
+             "坐标轴刻度与数值标注为线性尺度（跨数量级时自动改用 log10 并在轴标目与图注写明，见 encoding.json 的 scale 字段）；"
+             "面板编号按 (a)(b)… 顺序标注；本图为统计数值图（无显微/地图/影像），空间比例尺不适用，图中不含比例尺元素。\n")
     return "\n".join(L)
 
 

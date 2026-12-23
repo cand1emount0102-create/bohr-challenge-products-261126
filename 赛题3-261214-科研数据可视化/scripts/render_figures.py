@@ -424,7 +424,7 @@ def draw_heatmap(ax, panel, rows, plan, stats, channels, font_info):
     ax.set_yticks(range(len(fields)))
     ax.set_xticklabels(labels, rotation=40, ha="right", rotation_mode="anchor")
     ax.set_yticklabels(labels)
-    fs = 7.5 if len(fields) <= 10 else 7.0
+    fs = 7.5 if len(fields) <= 6 else 7.0
     for i in range(len(fields)):
         for j in range(len(fields)):
             v = mat[i, j]
@@ -675,7 +675,11 @@ def render(data_path: str, plan_path: str, stats_path: str, out_dir: str) -> dic
 
     # 边距（按布局给足留白，绝对不用 bbox_inches=tight，保证画布物理尺寸精确）
     if ct == "heatmap_corr":
-        left, right, top, bottom = 0.22, 0.88, 0.88, 0.27
+        _vl = list(((plan.get("labels") or {}).get("variable_labels") or plan.get("variable_labels") or {}).values())
+        _maxlen = max([len(str(x)) for x in _vl] + [10])
+        left = min(0.34, max(0.22, 0.08 + 0.0105 * _maxlen))
+        bottom = min(0.34, max(0.27, 0.13 + 0.008 * _maxlen))
+        right, top = 0.86, 0.88
         wspace = hspace = 0.0
     elif layout in ("single",):
         if ct == "line_series":

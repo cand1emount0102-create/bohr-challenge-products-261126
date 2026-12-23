@@ -152,7 +152,24 @@ def build_auto_plan(work_dir: str) -> dict:
         derived_names = {q["field"] for q in derived_cat}
         usable_numeric = [p for p in usable_numeric if p["field"] not in derived_names]
         notes.append("低基数整数列按分组处理：" + ", ".join(sorted(derived_names)) + "（类别数少且为整数编码，不参与连续测量）")
-
+    elif not cat and len(usable_numeric) >= 3:
+        # 无表头 / 无分类列（如 UCI .data）：若恰有一个 2–8 整数编码列、其余为连续测量 → 按分组编码处理
+        int_cands = []
+        for p in usable_numeric:
+            nun = int(p.get("unique_count") or 0)
+            lo, hi = p.get("min"), p.get("max")
+            if 2 <= nun <= 8 and lo is not None and hi is not None and \
+                    float(lo).is_integer() and float(hi).is_integer() and (hi - lo + 1) <= 12:
+                int_cands.append(p)
+        if len(int_cands) == 1:
+            q = dict(int_cands[0])
+            q["inferred_type"] = "categorical"
+            q["_derived_from_numeric"] = True
+            cat = [q]
+            cat_valid.append(q)
+            usable_numeric = [p for p in usable_numeric if p["field"] != q["field"]]
+            notes.append(f"无表头/无分类列：{q['field']} 为 {q['unique_count']} 个整数编码且其余为连续测量 → "
+                         "按分组编码处理（如语义不符可用 --plan 覆盖）")
     names_all = [p["field"] for p in profile]
     mentioned = V.find_mentions(task_text, names_all)
     # 同时用字典里的中文/英文标签匹配
@@ -188,8 +205,12 @@ def build_auto_plan(work_dir: str) -> dict:
                 break
     predictors: list[str] = []
     if target_col is not None:
+        # 任务使用"各成分/各因素/各指标/哪些因素"等泛指时，预测变量取全部非目标数值字段（不只看被点名字段）
+        generic_all = any(k in task_text for k in (
+            "各成分", "各因素", "各变量", "各指标", "各测量", "各字段", "各个成分", "各个因素",
+            "哪些因素", "哪些变量", "哪些指标", "所有成分", "多个指标", "成分", "因素"))
         predictors = [f for f in num_mentions if f != target_col["field"]]
-        if not predictors:
+        if generic_all or not predictors:
             predictors = [p["field"] for p in usable_numeric if p["field"] != target_col["field"]]
         notes.append(f"识别目标变量（因变量）：{target_col['field']}（依据：{target_src}）；"
                      f"候选预测/关联变量 {len(predictors)} 个：{', '.join(predictors[:10])}"
@@ -527,8 +548,8 @@ def build_auto_plan(work_dir: str) -> dict:
     if chart_type in ("heatmap_corr",):
         nvar = len(y_fields)
         layout = "single"
-        width_mm = max(T.SINGLE_COL_MM, 140.0 if nvar > 6 else 120.0)
-        height_mm = 120.0 if nvar > 6 else 108.0
+        width_mm = max(T.SINGLE_COL_MM, 170.0 if nvar > 6 else 120.0)
+        height_mm = 130.0 if nvar > 6 else 108.0
     if chart_type == "bar_error" and orientation == "h":
         layout = "single_h"
         width_mm = T.SINGLE_COL_MM
