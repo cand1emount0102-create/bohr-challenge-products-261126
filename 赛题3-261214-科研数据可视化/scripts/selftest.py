@@ -628,6 +628,65 @@ def test24_contract_by_description(tmp):
     return "陌生契约字段名：按描述语义落位（图件/绘图代码/图注/编码/清洗），无按类型补默认值"
 
 
+def test25_headerless_data_with_dictionary(tmp):
+    d = os.path.join(tmp, "t25", "input")
+    rng = random.Random(83)
+    lines = []
+    for cls, base in (("1", 5.0), ("2", 7.0), ("3", 9.5)):
+        for _ in range(14):
+            lines.append(f"{cls},{base + rng.gauss(0, .8):.2f},{base * 2 + rng.gauss(0, 1.1):.2f},{base * 3 + rng.gauss(0, 1.4):.2f}")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "wine.data"), "w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(lines) + "\n")
+    _dict(d, {"class": {"type": "categorical", "label_en": "Class", "categories": ["1", "2", "3"]},
+              "m1": {"unit": "percent", "label_en": "M1"},
+              "m2": {"unit": "mg/L", "label_en": "M2"},
+              "m3": {"unit": "a.u.", "label_en": "M3"}})
+    _w(os.path.join(d, "task.md"), "比较三类 class 的 m1、m2、m3 分布差异并作图。")
+    _case(d)
+    r = _run(tmp, "t25")
+    assert r["status"] == "success", (r["status"], r.get("uncertainty"))
+    pl = r["plan"]
+    assert pl["chart_type"] == "box_strip" and pl["variables"]["x"] == "class"
+    assert pl["variables"]["y"] == ["m1", "m2", "m3"], pl["variables"]["y"]
+    assert pl["figure"]["n_panels"] == 3
+    assert any("headerless" in str(x) or "无表头" in str(x) for x in (pl.get("notes") or []) + (r["result"].get("uncertainty") or []))
+    assert r["verification"]["all_pass"] is True, r["verification"]["checks"]
+    return "无表头 .data（首列整数编码为组）：自动判无表头 + 按字典字段顺序对齐 + 3 面板/复核 9-9"
+
+
+def test26_verbose_headers_harmonized(tmp):
+    d = os.path.join(tmp, "t26", "input")
+    rng = random.Random(89)
+    rows = []
+    for g in ("A", "B"):
+        for _ in range(16):
+            rows.append([f"{300 + rng.gauss(0, 20):.1f}", f"{180 + rng.gauss(0, 8):.1f}", "Mix " + g if False else g])
+    _write_csv(os.path.join(d, "Concrete_like.csv"),
+               ["Cement (component 1)(kg in a m^3 mixture)",
+                "Water  (component 2)(kg in a m^3 mixture)", "Mix group"], rows)
+    _dict(d, {"cement": {"type": "continuous", "label_en": "Cement"},
+              "water": {"type": "continuous", "unit": "kg/m3", "label_en": "Water"},
+              "group": {"type": "categorical", "label_en": "Mix group", "categories": ["A", "B"]}})
+    _w(os.path.join(d, "task.md"), "比较两组 group 的 cement 与 water 分布差异并作图。")
+    _case(d)
+    r = _run(tmp, "t26")
+    assert r["status"] == "success", (r["status"], r.get("uncertainty"))
+    prep = V.read_json(os.path.join(tmp, "t26", "work", "prepare_report.json"), {})
+    renamed = (prep.get("schema_harmonization") or {}).get("renamed") or {}
+    assert len(renamed) == 3, renamed
+    prof = {x["field"]: x for x in prep["profile"]}
+    assert set(prof) == {"cement", "water", "group"}, set(prof)
+    assert prof["cement"].get("unit") == "kg/m3", prof["cement"]
+    assert prof["water"].get("unit") == "kg/m3"
+    pl = r["plan"]
+    assert pl["chart_type"] == "box_strip" and pl["variables"]["y"] == ["cement", "water"]
+    svg = _svg_text(os.path.join(tmp, "t26", "output"))
+    assert "Cement (kg/m3)" in svg and "Water (kg/m3)" in svg
+    assert r["verification"]["all_pass"] is True, r["verification"]["checks"]
+    return "长表头 xls 风格：列名对齐字典字段+表头提取单位 kg/m3，标签显示 Cement/Water 且复核 9-9"
+
+
 TESTS = [
     ("t1 grouped wide box_strip", test1_grouped_wide_clean),
     ("t2 low-card numeric group + unknown unit", test2_lowcard_numeric_group_unknown_unit),
@@ -653,10 +712,13 @@ TESTS = [
     ("t22 explicit chart request", test22_explicit_chart_request_override),
     ("t23 significance brackets", test23_significance_brackets),
     ("t24 contract by description", test24_contract_by_description),
+    ("t25 headerless data + dictionary", test25_headerless_data_with_dictionary),
+    ("t26 verbose headers harmonized", test26_verbose_headers_harmonized),
 ]
 
 
 def main():
+    quiet = "--quiet" in sys.argv[1:]
     tmp = tempfile.mkdtemp(prefix="viz_selftest_")
     passed = 0
     results = []
@@ -666,14 +728,15 @@ def main():
                 msg = fn(tmp)
                 passed += 1
                 results.append((name, True, msg))
-                print(f"[PASS] {name}: {msg}")
+                if not quiet:
+                    print(f"[PASS] {name}: {msg}")
             except Exception as e:  # noqa: BLE001
                 results.append((name, False, f"{type(e).__name__}: {e}"))
                 print(f"[FAIL] {name}: {type(e).__name__}: {e}")
                 traceback.print_exc(limit=3)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\n自测结果: {passed}/{len(TESTS)} 通过")
+    print(f"自测结果: {passed}/{len(TESTS)} 通过")
     return 0 if passed == len(TESTS) else 1
 
 

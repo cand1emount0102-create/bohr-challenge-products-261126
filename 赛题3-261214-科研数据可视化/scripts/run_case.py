@@ -260,6 +260,9 @@ def run_case(input_dir: str, work_dir: str, out_dir: str, plan_path: str | None 
         uncertainty.extend(meta.get("warnings"))
     if (meta.get("notes") or []):
         uncertainty.extend(meta.get("notes"))
+    for _n in (prep.get("notes") or []):
+        if _n and _n not in uncertainty:
+            uncertainty.append(_n)
     provenance = {
         "input_files": inv.get("hashes"),
         "table": plan["source"].get("table"),

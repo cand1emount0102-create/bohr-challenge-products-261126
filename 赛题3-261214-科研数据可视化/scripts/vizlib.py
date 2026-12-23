@@ -30,7 +30,7 @@ SENTINELS = {-999.0, -9999.0, 9999.0, -1e9}
 MISSING_TOKENS = {"", "-", "na", "n/a", "nan", "none", "null", "nil", "missing", "#n/a", "\u2014", "\u2013"}
 NA_STRINGS = {"", "-", "na", "n/a", "nan", "none", "null", "nil", "missing", "#n/a", "\u2014", "\u2013"}
 
-TEXT_EXT = {".csv", ".tsv", ".txt"}
+TEXT_EXT = {".csv", ".tsv", ".txt", ".data", ".dat"}
 EXCEL_EXT = {".xlsx", ".xls"}
 DB_EXT = {".sqlite", ".sqlite3", ".db"}
 JSON_EXT = {".json", ".jsonl"}
@@ -177,6 +177,33 @@ def _split_delim(line: str, delim: str) -> list[str]:
     return next(csv.reader([line], delimiter=delim))
 
 
+def parse_header_label_unit(name: str) -> tuple[str, str | None]:
+    """从表头写法中拆出显示名与单位，如 'Age (day)' → ('Age','day')、'...strength(MPa, megapascals)' → ('...','MPa')。
+    仅解析表头明确写出的单位，不猜单位。"""
+    s = str(name or "").strip()
+    label, unit = s, None
+    groups = re.findall(r"[（(]([^()（）]*)[)）]", s)
+    if groups:
+        label = re.split(r"[（(]", s, 1)[0].strip() or s
+        for g in groups:
+            gg = g.strip()
+            gl = gg.casefold()
+            if any(k in gl for k in ("component", "成分", "variable", "变量")):
+                continue
+            if "kg" in gl and ("m^3" in gl or "m3" in gl or "m³" in gl):
+                unit = "kg/m3"; break
+            if re.search(r"(?<![a-z])(mpa|kpa|gpa|pa)(?![a-z])", gl):
+                unit = re.split(r"[,;，；]", gg)[0].strip(); break
+            if re.match(r"^[a-zA-Zµμ°℃%][a-zA-Z0-9µμ°℃%/_^\- ]{0,14}$", gg) and (
+                    any(c.isdigit() for c in gg) or any(k in gl for k in (
+                        "dpi", "ppm", "ppb", "mm", "cm", "mg", "kg", "ml", "day", "hour", "hour", "min",
+                        "sec", "hz", "mol", "°c", "℃"))):
+                unit = gg; break
+    if unit and len(unit) > 16:
+        unit = None
+    return label, unit
+
+
 def read_delimited(path: str) -> dict:
     raw = open(path, "rb").read()
     text, enc = _decode_bytes(raw)
@@ -197,18 +224,31 @@ def read_delimited(path: str) -> dict:
         if len(_split_delim(ln, cur)) >= 2:
             header_idx, delim = idx, cur
             break
-    preamble = [{"line": nonempty[i][0], "text": nonempty[i][1][:300]} for i in range(header_idx) if not nonempty[i][1].lstrip().startswith("#")]
+    preamble = [{"line": nonempty[i][0], "text": nonempty[i][1][:300]} for i in range(header_idx)
+                if not nonempty[i][1].lstrip().startswith("#")]
     header_line, header_txt = nonempty[header_idx]
     header = [h.strip() for h in _split_delim(header_txt, delim)]
-    # 去重列名（保留首列原名，其余加 __2）
-    seen: dict[str, int] = {}
-    cols = []
-    for h in header:
-        h = h if h else "column"
-        seen[h] = seen.get(h, 0) + 1
-        cols.append(h if seen[h] == 1 else f"{h}__{seen[h]}")
+    # 无表头检测（UCI .data / headerless csv）：首行大部分单元格已可解析为数值 → 首行其实是数据行
+    numeric_cells = sum(1 for h in header if parse_number(h) is not None)
+    headerless = bool(header) and len(header) >= 2 and numeric_cells >= max(1, int(math.ceil(0.6 * len(header))))
+    notes: list[str] = []
+    if headerless:
+        ncol = len(header)
+        cols = [f"column_{i + 1}" for i in range(ncol)]
+        data_lines = nonempty[header_idx:]
+        notes.append(f"headerless_table: 首行 {numeric_cells}/{len(header)} 格可解析为数值，按无表头数据处理（列名暂记为 column_1..{ncol}）")
+        header_line = None
+    else:
+        # 去重列名（保留首列原名，其余加 __2）
+        seen: dict[str, int] = {}
+        cols = []
+        for h in header:
+            h = h if h else "column"
+            seen[h] = seen.get(h, 0) + 1
+            cols.append(h if seen[h] == 1 else f"{h}__{seen[h]}")
+        data_lines = nonempty[header_idx + 1:]
     rows, locs = [], []
-    for lineno, ln in nonempty[header_idx + 1:]:
+    for lineno, ln in data_lines:
         if ln.lstrip().startswith("#"):
             continue
         vals = _split_delim(ln, delim)
@@ -219,7 +259,8 @@ def read_delimited(path: str) -> dict:
         rows.append([v.strip() for v in vals])
         locs.append(f"L{lineno}")
     return {"columns": cols, "rows": rows, "locators": locs, "encoding": enc,
-            "delimiter": delim, "header_line": header_line, "preamble": preamble, "notes": [],
+            "delimiter": delim, "header_line": header_line, "headerless": headerless,
+            "preamble": preamble, "notes": notes,
             "source": path, "path": path, "kind": "delimited"}
 
 
@@ -445,7 +486,11 @@ def _dict_from_obj(obj: dict, out: dict, path: str) -> dict:
             out["fields"][str(name)] = ent
     for k, unit in out["units"].items():
         if k not in out["fields"]:
-            out["fields"][k] = _norm_field_entry(unit)
+            # 只有 units 映射时：unit 是单位，不是字段标签（避免把 kg/m3 当标签）
+            out["fields"][k] = {"unit": unit, "label": str(k), "label_zh": None, "label_en": None,
+                                "categories": None, "type": None, "description": ""}
+        elif not out["fields"][k].get("unit"):
+            out["fields"][k]["unit"] = unit
     qc = obj.get("qc_rules") or obj.get("rules") or []
     if isinstance(qc, list):
         out["qc_rules"] = qc
