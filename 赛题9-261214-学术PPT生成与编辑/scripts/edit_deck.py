@@ -274,6 +274,27 @@ def op_add_figure(cur, logs, op, cfg):
          op.get("reason") or "结果页需要直接视觉证据，嵌入论文原图（非占位图）")
 
 
+def op_set_caption(cur, logs, op, cfg):
+    """Trim a figure caption after visual QA without touching the figure data."""
+    role = op.get("role")
+    idx = _find(cur["slides"], role, op.get("slide"))
+    if idx is None:
+        return
+    sl = cur["slides"][idx]
+    ref = str(op.get("ref") or "").strip()
+    fig = next((f for f in (sl.get("figures") or []) if f.get("ref") == ref), None)
+    caption = str(op.get("caption") or "").strip()
+    if fig is None or not caption:
+        return
+    before = str(fig.get("caption") or "")
+    if before == caption:
+        return
+    fig["caption"] = caption
+    _log(logs, cur["slides"], role or sl.get("role", ""), sl.get("slide", idx + 1),
+         "set_caption", before, caption, "据实际渲染收短图注，消除孤行并保留图号/关键条件",
+         op.get("reason") or "视觉质检：原图注末行只剩极少字，收短后更易读且不改变证据含义")
+
+
 OP_FUNCS = {
     "merge_figure": op_merge_figure,
     "drop_slide": op_drop_slide,
@@ -282,6 +303,7 @@ OP_FUNCS = {
     "replace_bullets": op_replace_bullets,
     "set_title": op_set_title,
     "add_figure": op_add_figure,
+    "set_caption": op_set_caption,
 }
 
 
