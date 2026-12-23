@@ -8,12 +8,13 @@
 |-|-|-|
 | `case.json` | 任意嵌套层含 `output_contract` / `outputContract` / `required_outputs` / `result_contract` 的 JSON | `work/01_contract.json`（字段名、类型、是否 required、描述） |
 | `task.md` | 文件名以 `task` 开头或含"任务"的 `.md`，外加 `case.json` 的 `task/question/prompt/instruction/goal/request/description/query` 字符串 | `work/task_text.md`（合并文本，供关键词定目的/点名变量） |
-| 主表 | `.csv/.tsv/.txt/.xlsx/.xls/.sqlite/.db/.json(记录)`；按 `case.files` 声明加权 ×100、任务点名 ×5、`行数×min(列数,12)` 排序选主表 | `work/00_inventory.json`（全部候选、行数、列名、哈希） |
+| 主表 | `.csv/.tsv/.txt/.data/.dat/.xlsx/.xls/.sqlite/.db/.json(记录)`；按 `case.files` 声明加权 ×100、任务点名 ×5、`行数×min(列数,12)` 排序选主表 | `work/00_inventory.json`（全部候选、行数、列名、哈希） |
 | 数据字典 | `.json/.yaml/.yml/.md` 含 `fields/columns/variables/units/unit_map/dictionary` 或 `字段/单位` 表格 | `work/data_dictionary.json`（统一成 `fields:{name:{unit,label,label_zh,label_en,categories,type,description}}, units, qc_rules`） |
 | 其他材料 | 其余 `.md/.yaml` | 记录在 inventory，不臆测为数据 |
 
 - 多表/多 sheet/SQLite 多表：主表走完整流程；SQLite 选表规则 = 任务点名表优先，否则 `行数×min(列数,12)` 最大；表名与行定位写入 `sources`。
-- 单位来源优先级：字典 `fields[x].unit` / `units[x]` → 任务材料中明确的 `字段名（单位）`（写 `unit_source=task_text`）→ 未声明（轴标目 `unit: not specified in source` + uncertainty）。
+- 单位来源优先级：字典 `fields[x].unit` / `units[x]` → 表头明确写出的括号单位（如 `Age (day)`、`... (kg in a m^3 mixture)`→`kg/m3`，写 `unit_source=table_header`）→ 任务材料中明确的 `字段名（单位）`（写 `unit_source=task_text`）→ 未声明（轴标目 `unit: not specified in source` + uncertainty）。
+- 表头/列名对齐：长表头按词元匹配数据字典字段键（`Cement (component 1)(kg in a m^3 mixture)`→`cement`），显示名取表头前缀或字典 `label_en`；无表头 `.data` 首行多数格可解析为数值时按数据行处理，列名 `column_1..N`，字典字段数相同时按字段顺序对齐，均记入 `prepare_report.json.schema_harmonization`。
 - 字典解析兼容常见写法：`units:{col:unit}`、`fields:{col:{"unit":..,"label_en":..,"categories":..}}`、
   `columns:[{name,unit,...}]`、Markdown 表格 `| field | unit | description |`；字段缺失就补空，不因字典格式不同崩溃。
 

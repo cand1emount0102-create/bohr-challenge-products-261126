@@ -50,7 +50,7 @@
 
 ## 6. 单位来源与诚实标注
 
-- 单位只来自数据字典 `units`/字段 `unit` 或任务材料；图内轴标目写作 `Label (unit)`；
+- 单位来自数据字典 `units`/字段 `unit`、表头括号中明确单位（`table_header`）或任务材料（`task_text`）；长表头额外对齐字典字段名并取表头前缀为显示名；图内轴标目写作 `Label (unit)`；
 - 材料未声明单位的数值字段：轴标目写 `Label (unit: not specified in source)`，`plan.uncertainty` 增加
   "字段 X 未声明单位，不编造单位"，图注同样写明；绝不凭数据集印象补 `cm/MPa`。
 - 日期/时间轴不强制单位后缀（轴标目用字典标签，如 `Date`）；归一只保留无歧义 ISO 格式，不猜测时区。
@@ -59,7 +59,7 @@
 
 | 形态 | 读取方式 | 备注 |
 |-|-|-|
-| CSV / TSV / TXT | 自动编码（utf-8-sig→utf-8→gb18030→latin-1）与分隔符（`, \t ; |`）；表头前序言/`#` 注释行跳过并记 preamble | 跳过空行/注释行但 locator 用物理行号 `L<n>` |
+| CSV / TSV / TXT / `.data` / `.dat` | 自动编码（utf-8-sig→utf-8→gb18030→latin-1）与分隔符（`, \t ; |`）；表头前序言/`#` 注释行跳过并记 preamble；首行 ≥60% 单元格可解析为数值 → 判无表头（`.data`），列名 `column_1..N`、首行作为数据 | 跳过空行/注释行但 locator 用物理行号 `L<n>`；无表头与表头-字典对齐写入 `prepare_report.schema_harmonization` |
 | XLSX / XLS | openpyxl/pandas，多 sheet 选行数最多者 | locator `Sheet!R<n>` |
 | SQLite | 只读 URI，列出所有表，按任务点名或 行数×min(列数,12) 选表 | locator `table::row<n>`，NULL→空串按 blank 缺失 |
 | 记录型 JSON | list[dict] 或 `{"records"/"rows"/"data"/"items": [...]}` | locator `rec<n>` |
