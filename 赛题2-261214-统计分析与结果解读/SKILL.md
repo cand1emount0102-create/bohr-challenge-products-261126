@@ -1,9 +1,9 @@
 ---
 name: research-stats-analysis-interpretation
-description: 科研统计分析与结果解读技能（描述统计→前提检验→推断方法自动选择→效应量→置信区间→可读解释，含回归/单样本/相关矩阵/图表）。当输入是带数据字典的科研表格（CSV/TSV/XLSX/JSON/SQLite，可能含哨兵/缺失/重复/分类标签大小写污染/数据库 QC 限值），需要描述统计、两组/多组/配对比较、连续变量关联、分类列联、线性回归、单样本参考值比较，并要求数值可从落盘表复算、按 output_contract 交付 result.json 时使用。不插补缺失、不把 p 值写成证明、不作因果推断。
+description: 科研统计分析与结果解读技能（描述统计→前提检验→推断方法自动选择→效应量→置信区间→可读解释，含回归/单样本/相关矩阵/图表/日期趋势/证据索引与澄清问题）。当输入是带数据字典的科研表格（CSV/TSV/XLSX/JSON/SQLite，可能含哨兵/缺失/重复/分类标签大小写污染/数据库 QC 限值），需要描述统计、两组/多组/配对比较、连续变量关联、分类列联、线性回归、单样本参考值比较，并要求数值可从落盘表复算、按 output_contract 交付 result.json 时使用。不插补缺失、不把 p 值写成证明、不作因果推断。
 ---
 
-# 科研统计分析与结果解读（v4）
+# 科研统计分析与结果解读（v5）
 
 面向“实验测量/随访/问卷/数据库导出表 + 数据字典 + 研究问题”这类输入：
 先把脏表**不插补地**整理成可分析表，再按任务意图与数据设计**先验规定**地选择检验，
@@ -113,7 +113,8 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 
 ### Step 2 描述统计
 - 全数值字段：n、缺失数、均值、均值 95% CI（t 区间）、中位数、SD(ddof=1)、SE、Q1/Q3（线性插值）、min/max、偏度，并写单位。
-- 分类字段：n 与各水平频数/占比。
+- 分类字段：n 与各水平频数/占比；**日期型文本列**（≥80% 可解析为无歧义年在前/ISO 日期）另写
+  `descriptive.date_columns.<列>`：min/max、跨度天数、唯一日期数、解析率；不猜 DD/MM 与 MM/DD 顺序，不改原值。
 - 分组设计附各组描述（含每组均值 95% CI）；配对附两变量与差值描述。输出 `descriptive_stats.csv`。
 
 ### Step 3 设计识别 → 前提检验 → 方法选择 → 效应量与区间
@@ -126,7 +127,13 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
   `correlation_matrix.csv`（连续变量两两 Pearson/Spearman，family 内 Holm 校正）、
   `group_outcomes.csv`（分组设计下所有数值指标的总体检验，Holm）、
   `supplementary_simple_models.csv`（相关/回归目标对各连续变量的单变量 OLS，Holm）；
-  回归另有 `regression_coefficients.csv`。所有补充结果明确标注探索性。
+  `supplementary.json#time_trends`（若有日期列：各连续指标相对日期的 Spearman 与“按天 OLS 斜率”，Holm 校正）；
+  回归另有 `regression_coefficients.csv`。所有补充结果明确标注探索性，**不替代主分析**。
+- **待确认问题（clarification_questions）**：单位未声明、重复行口径、高缺失机制、异常值真假、数据库多表是否需要合并、
+  纯描述/未识别设计等 → 写入 `result.json#clarification_questions`、`stats_results.json` 与报告 §6.1，
+  并写明“当前处理方式/为何重要/证据定位”，不静默猜测。
+- **区间与检验一致性**：`ci_test_consistency` 核对主检验 p 是否与关键估计 95% CI 跨 0 同向；
+  不一致时写入 `uncertainty` 并在解释中提示“同时看效应量与区间”，不单凭 p 下结论。
 - 需要人工指定设计时写 JSON 并用 `--spec`：
   `{"type":"multi_group","group_col":"species","value_col":"petal_length"}`；
   类型：`two_group`/`multi_group`/`paired`/`correlation`/`categorical_association`/`regression`/`one_sample`（带 `mu0`）/`descriptive_only`。
@@ -159,8 +166,14 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 - `result.json` 用 `align_contract.py` 按 `output_contract` 语义落位（类型感知，标量与对象不混填）；
   `_contract_report.json` 写 `work/`，其中 `defaulted_by_type` 非空说明有字段只是按类型占位，必须补齐否则 `status=partial`。
 - `result.json` 额外自带：`data_quality`、`supplementary`、`figures`/`visualizations`、`conclusion`、
-  `sample_size`、`p_value`、`test_statistic`、`effect_size_value`、`ci_lower/ci_upper`、`reproducibility` 等常用别名，
+  `sample_size`、`p_value`、`test_statistic`、`effect_size_value`、`ci_lower/ci_upper`、`reproducibility`、
+  `evidence_index`、`clarification_questions`、`ci_test_consistency`、`input_snapshot` 等常用别名，
   方便契约字段名不同也能落到真实值。
+- **`result.json` 以可读为先**：超长审计数组（`changes`、`outlier_flags`、`data_quality.missing_states`、
+  `out_of_bounds`）只内联前 100–120 条，配 `*_total`、`*_truncated` 与 `*_file` 指向完整 CSV/JSON；
+  这样评审能直接读到结论/证据，而完整审计仍可回查。
+- **`evidence_index`**：题面点名七类情形（缺失值/异常值/重复记录/统计假设/图表选择/代码运行/数据库字段）
+  逐项给 `handled`、摘要与证据定位（文件或 JSON 路径），并在报告 §0 生成对照表。
 - 重新对齐单步：`python "$SKILL_DIR/scripts/align_contract.py" --case /input/case.json --values /app/work/values.json --out /app/output/result.json`。
 
 ## 4. 脚本
@@ -174,7 +187,7 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 | `align_contract.py` + `contract_adapter.py` | 契约发现、语义/类型落位、别名/嵌套/Schema 适配 | 缺字段按类型补并标 defaulted，status 降 partial |
 | `discover_inputs.py` | 按内容判输入角色（抽样/覆盖） | 低置信度提示 `--set` |
 | `cleanlib.py` | 读表/编码探测/数值解析/四态分类底座 | 编码逐种试读并记录 |
-| `selftest.py` | 20 项夹具自测（各设计/退化/清洗/契约/回归/单样本/图表/SQLite） | 任一项 FAIL → 退出码 1，不得交付 |
+| `selftest.py` | 22 项夹具自测（各设计/退化/清洗/契约/回归/单样本/图表/SQLite/日期趋势/证据索引） | 任一项 FAIL → 退出码 1，不得交付 |
 
 ## 5. 异常处理（逐条给处置，不许沉默）
 
@@ -210,9 +223,23 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 - [ ] 回归：系数表、R² CI、F 检验、残差/异方差/VIF/DW 诊断齐全（如适用）
 - [ ] 图：至少配设计相关图与缺失图（如 matplotlib 可用），`chart_selection.json` 说明依据
 - [ ] 解释区分统计显著与实际意义、不做因果/证明化表述、写明限制与不确定性
+- [ ] `evidence_index` 七类情形齐全且各有证据定位；`clarification_questions` 写明当前处理与影响
+- [ ] `ci_test_consistency` 为一致或已说明；若有日期列，已给日期画像与（适用的）时间趋势
 - [ ] 种子与依赖版本已记录；第二遍运行逐字节一致（含 PNG）
-- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 20/20 通过
+- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 22/22 通过
 - [ ] 提交包里没有二进制文件（pdf/docx/pptx/png…）；PNG 图只作为运行时产物在 `/app/output`
+
+## 6.5 v5 相对 v4 的改进（按平台反馈“更完整、更严谨”）
+
+| 改动 | 解决的问题 |
+|-|-|
+| `result.json` 瘦身：审计数组上限内联 + `*_total/*_file` 指针（本地复刻案例 1.0MB → 0.12MB） | 评审/人读大 JSON 被截断，看不到结论与证据；完整审计仍在独立文件 |
+| `evidence_index` 七类情形 → 是否处理/摘要/证据定位（报告 §0 对照表） | 题面点名的七类情形逐项可核对，不靠评审自己找 |
+| `clarification_questions`（当前处理/为何重要/证据） | 单位不明、重复口径、高缺失、异常真假、多表合并等不静默猜测，明确需人工确认 |
+| `ci_test_consistency` | 检验 p 与关键估计 95% CI 是否跨 0 同向；不一致会显式警示，保证区间与检验结论一致 |
+| 日期列画像 + 时间趋势补充分析（Spearman/按天 OLS，Holm） | 覆盖日期型字段与“随时间变化”类任务；不猜日月顺序，不作因果结论 |
+| `input_snapshot`（表 sha256/字节/编码/行数/输入文件清单/字典与任务文件） | 原始快照与来源可核验，复算时能确认是同一份输入 |
+| `examples/` 最小调用示例 + `references/failure-cases.md` | 交付要求里的“最小调用示例”与“可分享的失败案例”，可直接跑通与避坑 |
 
 ## 7. 最小调用示例（示意，非正式案例结果）
 
@@ -235,8 +262,18 @@ python "$SKILL_DIR/scripts/selftest.py"
  "supplementary":{"correlation_matrix":[],"simple_models":[],"group_outcomes":[]},
  "figures":[{"file":"fig_correlation_scatter.png","chart_type":"scatter_with_ols_and_ci"}],
  "sample_size":100,"p_value":0.0001,"test_statistic":0.46,
- "effect_size_value":0.46,"ci_lower":0.41,"ci_upper":0.51}
+ "effect_size_value":0.46,"ci_lower":0.41,"ci_upper":0.51,
+ "evidence_index":[{"topic":"缺失值","handled":"yes","summary":"...","evidence":["missing_states.csv"]}],
+ "clarification_questions":[{"topic":"字段单位","question":"...","current_handling":"..."}],
+ "ci_test_consistency":{"applies":false,"note":"相关检验的 CI 为效应量区间，不做 CI 跨 0 对照"}}
+```
+
+最小可运行示例文件见 `examples/`（合成 12 行小表 + 字典 + 任务 + 契约 + 示意输出，**示例不是正式结果**）：
+```bash
+SKILL_DIR="<SKILL.md 所在目录>"
+python "$SKILL_DIR/scripts/run_case.py" --input "$SKILL_DIR/examples/input" --work /tmp/q2_example_work --out /tmp/q2_example_out
 ```
 方法判定表、公式与阈值见 `references/`：`input-and-contract.md`、`cleaning-rules.md`、
-`method-selection.md`、`effect-size-ci.md`、`interpretation-limits.md`、`example-walkthrough.md`；
+`method-selection.md`、`effect-size-ci.md`、`interpretation-limits.md`、`example-walkthrough.md`、
+`failure-cases.md`（常见误用与失败案例）；
 可复用配置模板见 `templates/analysis_spec.template.json` 与 `templates/report-outline.md`。

@@ -1,0 +1,13 @@
+id,group,value,note
+1,A,12.3,ok
+2,A,-999,ok
+3,A,14.1,ok
+4,B,9.8,ok
+5,B,10.2,ok
+6,B,NA,ok
+7,A,12.9,ok
+8,B,9.9,ok
+9,A,13.4,ok
+10,B,10.5,ok
+11,A,12.8,ok
+12,B,9.8,ok

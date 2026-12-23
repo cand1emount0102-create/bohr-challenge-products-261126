@@ -1,0 +1,8 @@
+{
+  "dataset": "synthetic-example",
+  "units": {"value": "MPa"},
+  "physical_bounds": {"value": [0, 100]},
+  "roles": {"group": "group", "value": "target_metric"},
+  "qc_rules": [{"rule": "sentinel_-999_is_missing", "field": "value", "value": -999}],
+  "notes": ["这是用于演示接口的合成数据（12 行，含 1 个哨兵 -999 与 1 个 NA），不是任何正式案例"]
+}

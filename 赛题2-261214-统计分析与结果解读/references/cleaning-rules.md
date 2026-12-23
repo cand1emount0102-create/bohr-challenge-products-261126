@@ -84,3 +84,11 @@ Iris 类数据常注入大小写/空白污染：`Iris-setosa` / ` Iris-setosa ` 
   - 查询结果当表做同一清洗/描述/识别流程；结果与 SQL 原文写 `sql_evidence.json`，`query_result.csv` 留档；
   - 查询失败记录错误并回退主表（在 uncertainty 说明）或如实 failed。
 - 字段单位/QC 限值来自数据库时，字段表 `unit` 与 `physical_bounds` 对应的 out_of_range 仍照常逐格登记，不静默改值。
+
+
+## 7. v5 新增：日期列画像
+
+- 对每个非数值列：若非空值 ≥3 且 ≥80% 能被“无歧义日期格式”（年在前 `YYYY-MM-DD`/`YYYY/MM/DD`/中文年月日、ISO 时间）
+  解析，则写入 `descriptive.date_columns.<列>`：`min/max/span_days/n_unique/parse_rate/nonblank/n_parsed`。
+- 不猜 `DD/MM` 与 `MM/DD` 顺序（歧义格式不归一、保持原文并只当分类）；不改写 `clean_table.csv` 原值。
+- 日期列仍可作分类变量分组；若任务含“趋势/随时间”，补充分析给出时间趋势（见 method-selection §9）。

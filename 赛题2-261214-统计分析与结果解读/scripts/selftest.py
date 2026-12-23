@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Q2 Skill 自测夹具：一好一坏/边界场景，不上传平台、不花额度。
 
-覆盖 20 项：
+覆盖 22 项：
   1 Student t（正态+方差齐）
   2 Welch t（方差不齐）
   3 Mann-Whitney U（小样本非正态）
@@ -23,6 +23,8 @@
  18 补充分析（相关矩阵/单变量 OLS）+ 确定性配图
  19 SQLite QC 限值合并 + 只读查询拒绝写语句
  20 契约 v4：标量/数组/对象类型感知落位
+ 21 日期列画像（无歧义 ISO）+ 日期趋势补充分析（Spearman/按天 OLS，Holm 校正）
+ 22 证据索引（七类情形）+ 澄清问题 + CI/检验一致性判定
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ import stats_core as sc  # noqa: E402
 import contract_adapter as ca  # noqa: E402
 import align_contract  # noqa: E402
 import viz  # noqa: E402
+import run_case as rc  # noqa: E402
 
 RNG = np.random.default_rng(20261214)
 
@@ -598,11 +601,63 @@ def test_contract_v4_aliases():
                  f"defaulted={rep['defaulted_by_type']} missing={rep['missing']} keys={sorted((contract or {}).keys())}")
 
 
+def test_date_and_trends():
+    import datetime as dt
+    r = np.random.default_rng(211)
+    n = 40
+    base = dt.date(2026, 1, 1)
+    recs = []
+    for i in range(n):
+        recs.append({"date": (base + dt.timedelta(days=2 * i)).isoformat(),
+                     "value": float(2.0 + 0.1 * i + r.normal(0, 0.3))})
+    clean = make_clean(recs, {"date": "category", "value": "numeric"}, units={"value": "MPa"})
+    desc = sc.descriptive_all(clean)
+    dc = desc.get("date_columns") or {}
+    design = {"type": "descriptive_only", "approach": "task_intent_descriptive", "rationale": "t"}
+    sup = sc.supplementary_analyses(clean, design, {"status": "success"}, desc)
+    tt = sup.get("time_trends") or []
+    ok = ("date" in dc and dc["date"]["span_days"] == 78 and dc["date"]["n_parsed"] == n
+          and len(tt) == 1 and tt[0]["outcome"] == "value" and tt[0]["spearman_rho"] > 0.9
+          and tt[0].get("spearman_p_holm") is not None and tt[0]["slope_per_day"] is not None
+          and tt[0]["slope_p"] < 0.05)
+    return check("21 日期列画像 + 日期趋势（Spearman/按天 OLS，Holm）", ok,
+                 f"span={dc.get('date', {}).get('span_days')} n_parsed={dc.get('date', {}).get('n_parsed')} "
+                 f"rho={tt[0]['spearman_rho'] if tt else None} slope={tt[0]['slope_per_day'] if tt else None}")
+
+
+def test_evidence_clarifications_consistency():
+    recs = [{"group": "A", "value": 1.0 + i} for i in range(6)] + [{"group": "B", "value": 2.0 + i} for i in range(6)]
+    clean = make_clean(recs, {"group": "category", "value": "numeric"})
+    desc = sc.descriptive_all(clean)
+    ana = {"status": "success", "test_name": "student_t",
+           "test": {"name": "student_t", "p_value": 0.001, "statistic": 3.5},
+           "confidence_interval": {"lower": 0.1, "upper": 0.5, "estimate": 0.3},
+           "effect_size": {"value": 0.8, "ci_lower": 0.2, "ci_upper": 1.4},
+           "assumptions": {"normality": {"test": "Shapiro-Wilk", "p_value": 0.2, "pass": True}}}
+    design = {"type": "two_group", "approach": "task_text+data", "rationale": "t"}
+    fig_info = {"figures": [{"file": "fig_a.png", "chart_type": "histogram"}], "available": True}
+    ev = rc.build_evidence_index(clean, design, ana, desc, fig_info, clean["dictionary"], None)
+    cls = rc.build_clarifications(clean, design, ana, clean["dictionary"], None, [])
+    c_ok = rc.ci_test_consistency(ana)
+    ana_bad = dict(ana)
+    ana_bad["test"] = {"name": "student_t", "p_value": 0.30, "statistic": 1.0}
+    c_bad = rc.ci_test_consistency(ana_bad)
+    ok = (len(ev) == 7 and all(x.get("evidence") and x.get("handled") for x in ev)
+          and any(q["topic"] == "字段单位" for q in cls)
+          and c_ok["applies"] and c_ok["consistent"] is True
+          and c_bad["applies"] and c_bad["consistent"] is False)
+    return check("22 证据索引七类 + 澄清问题 + CI/检验一致性", ok,
+                 f"topics={len(ev)} clar={[q['topic'] for q in cls]} "
+                 f"consistent={c_ok.get('consistent')}/{c_bad.get('consistent')}")
+
+
 TESTS = [test_student_t, test_welch_t, test_mann_whitney, test_anova, test_kw, test_paired,
          test_correlation, test_cleaning, test_degenerate, test_detect_design,
          test_categorical, test_contract, test_outliers_ci, test_contract_json_schema,
          test_high_missing_and_sqlite, test_intent_and_regression, test_one_sample,
          test_supplementary_and_viz, test_sqlite_qc_query, test_contract_v4_aliases]
+
+TESTS = TESTS + [test_date_and_trends, test_evidence_clarifications_consistency]
 
 
 

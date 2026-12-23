@@ -1,0 +1,11 @@
+{
+  "case_id": "example-synthetic-two-group",
+  "output_contract": {
+    "descriptive": {"type": "object"},
+    "method": {"type": "object"},
+    "effect_size": {"type": "object"},
+    "confidence_interval": {"type": "object"},
+    "interpretation": {"type": "string"},
+    "changes": {"type": "array"}
+  }
+}

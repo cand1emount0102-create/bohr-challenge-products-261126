@@ -67,6 +67,11 @@ SEMANTIC = [
     (("seed", "random", "种子"), ("random_seed", "seed")),
     (("version", "依赖", "environment", "环境"), ("environment", "package_versions")),
     (("stats", "statistics", "统计"), ("descriptive", "results")),
+    (("clarif", "question", "followup", "askuser", "追问", "待确认"), ("clarification_questions", "uncertainty")),
+    (("evidence", "coverage", "checklist", "keytopic", "情形", "覆盖"), ("evidence_index", "sources")),
+    (("snapshot", "inputfile", "rawinput", "输入快照"), ("input_snapshot", "sources")),
+    (("consistency", "intervaltest", "区间一致"), ("ci_test_consistency",)),
+    (("date", "日期", "timecolumn"), ("descriptive",)),
 ]
 
 

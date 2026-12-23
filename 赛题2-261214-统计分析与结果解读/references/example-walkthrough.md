@@ -66,7 +66,7 @@ python "$SKILL_DIR/scripts/run_case.py" --input input --work work --out output -
 ## 6. 自测与复核命令
 
 ```bash
-python "$SKILL_DIR/scripts/selftest.py"                       # 20 项夹具自测
+python "$SKILL_DIR/scripts/selftest.py"                       # 22 项夹具自测
 python "$SKILL_DIR/scripts/verify_stats.py" --out output --work work
 ```
 
@@ -82,3 +82,13 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out output --work work
   报告 CI 与效应量；不复用配对命名。
 - SQLite `lab.sqlite`：主表 `samples`（120 行），辅助表 `qc_limits` 自动附加 `conc_mg_per_L∈[0,100] mg/L`、
   `ph∈[0,14]`；`db_profile.json`、`sql_evidence.json` 留档；SQL 查询按只读执行并可作为表分析。
+
+
+## v5 补充验证（本地构造，非平台分）
+
+- 本地复刻 Concrete 案例：`result.json` 由 v4 的 1,025,387 字节降到约 123KB（`changes` 内联 120/3954 条，
+  完整清单在 `change_log.csv`）；`evidence_index` 七类齐全；`clarification_questions` 2 条（如字段单位未声明/重复行口径）；
+  `ci_test_consistency` 对相关分析标 `applies=false` 并说明原因；独立复核 **14/14**。
+- 泛化烟雾 **11/11**：原 10 类（Iris 三组、Wine 三组、SQLite 多表/QC/只读 SQL、配对、空表、坏库、纯描述、回归、SQL 查询）
+  + 新增日期列趋势案例（跨度 59 天、Holm 校正后趋势显著、复核 11/11、报告含“时间趋势”）。
+- 夹具自测 **22/22**：新增 21（日期列画像 + 时间趋势）与 22（证据索引七类 + 澄清问题 + CI/检验一致性判定）。

@@ -1,0 +1,258 @@
+{
+  "_note": "示例输出（合成 12 行数据，仅演示接口与字段；不是任何正式案例结果，也不是平台得分）",
+  "case_id": "example-synthetic-two-group",
+  "status": "success",
+  "summary": "【结论】两组独立比较（group：A n=5，B n=5；指标 value，单位 MPa）：A 均值 13.1（SD 0.6819），B 均值 10.04（SD 0.305），均值差 3.06。按前提检验结果选用Student 独立样本 t 检验（等方差）：统计量 9.16，df=8，p < 0.001；效应量 hedges_g = 5.233（95% CI [2.681, 7.785]，量级：大）；关键估计均值差 95% CI [2.29, 3.83]。",
+  "descriptive": {
+    "columns": {
+      "id": {
+        "n": 12,
+        "n_missing": 0,
+        "unit": null,
+        "mean": 6.5,
+        "median": 6.5,
+        "sd": 3.605551275463989,
+        "se": 1.0408329997330663,
+        "q1": 3.75,
+        "q3": 9.25,
+        "iqr": 5.5,
+        "min": 1.0,
+        "max": 12.0,
+        "skewness": 0.0,
+        "kurtosis_excess": -1.2,
+        "mean_ci95": [
+          4.209142013453857,
+          8.790857986546143
+        ]
+      },
+      "value": {
+        "n": 10,
+        "n_missing": 2,
+        "unit": "MPa",
+        "mean": 11.569999999999999,
+        "median": 11.4,
+        "sd": 1.6878981011897607,
+        "se": 0.5337602458033006,
+        "q1": 9.975,
+        "q3": 12.875,
+        "iqr": 2.9000000000000004,
+        "min": 9.8,
+        "max": 14.1,
+        "skewness": 0.2131776554334267,
+        "kurtosis_excess": -1.9157617227115296,
+        "mean_ci95": [
+          10.36255043673913,
+          12.777449563260866
+        ]
+      }
+    }
+  },
+  "method": {
+    "design": "two_group",
+    "test_name": "student_t",
+    "label": "Student 独立样本 t 检验（等方差）",
+    "rationale": "分组变量 group 有 2 个水平且覆盖充分，观测指标 value 为连续数值 → 两组独立比较设计",
+    "assumptions": {
+      "normality": {
+        "A": {
+          "test": "Shapiro-Wilk",
+          "n": 5,
+          "statistic": 0.9670580894656026,
+          "p_value": 0.8560574946320506,
+          "pass": true,
+          "alpha": 0.05,
+          "skewness": 0.6307402796617391,
+          "note": ""
+        },
+        "B": {
+          "test": "Shapiro-Wilk",
+          "n": 5,
+          "statistic": 0.8484131000657115,
+          "p_value": 0.18955441921668842,
+          "pass": true,
+          "alpha": 0.05,
+          "skewness": 1.0436798246884336,
+          "note": ""
+        }
+      },
+      "variance_homogeneity": {
+        "levene": {
+          "center": "median (Brown-Forsythe)",
+          "statistic": 1.190140845070425,
+          "p_value": 0.3070652769576474,
+          "df_num": 1,
+          "df_den": 8
+        },
+        "bartlett": {
+          "statistic": 2.0899081418742043,
+          "p_value": 0.14827498548114787
+        },
+        "equal_var": true,
+        "note": ""
+      },
+      "independence": {
+        "pass": null,
+        "note": "独立性由研究设计保证，数据本身无法检验；默认两组为独立样本，如为配对/重复测量须改用配对设计"
+      },
+      "alpha": 0.05
+    }
+  },
+  "effect_size": {
+    "type": "hedges_g",
+    "cohens_d": 5.793210709320062,
+    "value": 5.232577414869733,
+    "ci_lower": 2.6806169507717006,
+    "ci_upper": 7.784537878967766,
+    "level": 0.95,
+    "ci_method": "Hedges-Olkin 近似SE",
+    "correction_J": 0.9032258064516129,
+    "benchmark": "小|d|=0.2 中=0.5 大=0.8（仅作参照，需结合领域意义）",
+    "direction": "A - B 为正",
+    "magnitude": "大"
+  },
+  "confidence_interval": {
+    "estimate": 3.0599999999999987,
+    "lower": 2.289642741328294,
+    "upper": 3.8303572586717034,
+    "level": 0.95,
+    "method": "Student t 均值差 95% CI",
+    "unit": "MPa",
+    "se": 0.33406586176980113,
+    "df": 8.0
+  },
+  "evidence_index": [
+    {
+      "topic": "缺失值",
+      "handled": "yes",
+      "summary": "2 个缺失格按状态（sentinel/blank/ND/<LOD/text）逐格登记、不插补；缺失率≥20% 告警字段 0 个；越界 0 格排除",
+      "evidence": [
+        "missing_states.csv",
+        "missing_states.json",
+        "field_profile.csv",
+        "clean_table.csv",
+        "data_quality.missing_summary"
+      ]
+    },
+    {
+      "topic": "异常值",
+      "handled": "yes",
+      "summary": "稳健 z>3.5 且越 Tukey 1.5×IQR、或 3×IQR 远端点；标记 0 个，删除 0/盖帽 0；另给剔除标记行的敏感性对照（不替代主结果）",
+      "evidence": [
+        "outlier_flags.csv",
+        "stats_results.json#analysis.sensitivity",
+        "outlier_flags"
+      ]
+    },
+    {
+      "topic": "重复记录",
+      "handled": "yes",
+      "summary": "原始 12 行（去空行/前言行）；清洗后完全重复删除 0 行，保留 12 行；逐行登记 kept_row / locator；可切 --duplicate-policy flag_only",
+      "evidence": [
+        "change_log.csv",
+        "dropped_rows.csv",
+        "row_accounting"
+      ]
+    },
+    {
+      "topic": "统计假设",
+      "handled": "yes",
+      "summary": "设计=two_group；前提检验：—；按先验规则选 student_t，并报告敏感性对照",
+      "evidence": [
+        "assumption_checks.csv",
+        "descriptive_stats.csv",
+        "stats_results.json#analysis.assumptions"
+      ]
+    },
+    {
+      "topic": "图表选择",
+      "handled": "yes",
+      "summary": "生成 4 张确定性 PNG：horizontal_bar, histogram_with_mean_median, qq_plot, boxplot_with_jitter_and_mean_ci；图表选择依据与误用规避见 chart_selection.json",
+      "evidence": [
+        "figures.json",
+        "chart_selection.json",
+        "fig_missingness.png",
+        "fig_distributions.png",
+        "fig_qq_plots.png",
+        "fig_group_compare.png"
+      ]
+    },
+    {
+      "topic": "代码运行",
+      "handled": "yes",
+      "summary": "固定随机种子 20261214；依赖版本写入 environment；运行脚本快照 code/；独立复核 verification.json；第二遍复跑逐字节比对 work/determinism.json",
+      "evidence": [
+        "run_manifest.json",
+        "verification.json",
+        "code/",
+        "reproducibility",
+        "environment"
+      ]
+    },
+    {
+      "topic": "数据库字段",
+      "handled": "yes",
+      "summary": "输入非 SQLite 数据库；字段类型/单位/物理域已按字典与字段表核对；数值字段均有字典单位",
+      "evidence": [
+        "field_profile.csv",
+        "change_log.csv",
+        "descriptive_stats.csv"
+      ]
+    }
+  ],
+  "clarification_questions": [],
+  "ci_test_consistency": {
+    "applies": true,
+    "test": "student_t",
+    "p_value": 1.6278210533378294e-05,
+    "ci_lower": 2.289642741328294,
+    "ci_upper": 3.8303572586717034,
+    "alpha": 0.05,
+    "ci_excludes_zero": true,
+    "p_significant": true,
+    "consistent": true,
+    "note": "p 结论与关键估计 95% CI 是否跨 0 一致"
+  },
+  "input_snapshot": {
+    "table": "measurements.csv",
+    "table_sha256": "f1842b890c381f97f555ec3ff5246d7f5ced0412aa51ea609a0bacc4c2124ec5",
+    "table_bytes": 162,
+    "encoding": "utf-8-sig",
+    "raw_rows": 12
+  },
+  "changes_total": 2,
+  "changes": [
+    {
+      "row": 2,
+      "locator": "measurements.csv#L3",
+      "field": "value",
+      "old": "-999",
+      "new": "",
+      "rule_id": "R05_sentinel_to_missing",
+      "action": "set_missing:sentinel"
+    },
+    {
+      "row": 6,
+      "locator": "measurements.csv#L7",
+      "field": "value",
+      "old": "NA",
+      "new": "",
+      "rule_id": "R06_blank_to_missing",
+      "action": "set_missing:blank"
+    }
+  ],
+  "artifacts_preview": [
+    "clean_table.csv",
+    "change_log.csv",
+    "dropped_rows.csv",
+    "missing_states.csv",
+    "field_profile.csv",
+    "outlier_flags.csv",
+    "descriptive_stats.csv",
+    "assumption_checks.csv",
+    "stats_results.json",
+    "missing_states.json",
+    "supplementary.json",
+    "figures.json"
+  ],
+  "interpretation": "【结论】两组独立比较（group：A n=5，B n=5；指标 value，单位 MPa）：A 均值 13.1（SD 0.6819），B 均值 10.04（SD 0.305），均值差 3.06。按前提检验结果选用Student 独立样本 t 检验（等方差）：统计量 9.16，df=8，p < 0.001；效应量 hedges_g = 5.233（95% CI [2.681, 7.785]，量级：大）；关键估计均值差 95% CI [2.29, 3.83]。\n【解释】在 α=0.05 下差异有统计学意义，且 95% CI 不跨 0，方向为“A 高于 B”\n【实际意义】统计显著不等于实际/工程上重要：标准化效应量绝对值 5.233（大），需结合最小有意义差异与领域成本判断；不能把“p<0.05”写成“证明有效”。\n【口径与复算】描述统计基于清洗后表（保留 12 行；原始 12 行，删除完全重复 0 行），缺失/哨兵/越界值按状态登记为空且**未做任何插补**；统计量单位来自数据字典，均值/SD 用样本标准差(ddof=1)，分位数用线性插值；检验显著性水平 α=0.05。所有数字由落盘表复算并写入 verification.json。\n【不适用条件与限制】观察性数据不能作因果推断；独立性由设计假设、无法由数据检验；显著性检验不证明原假设为真；bootstrap/近似 CI 依赖重采样与分布假定；若存在未记录的混杂、测量误差、选择性缺失或分组由事后切分得到，结论不适用，需人工确认。结论仅适用于本数据覆盖的取值范围内，超出范围外推需谨慎。\n【剩余不确定性】缺失/非法源值 2 格未插补（录入缺失(blank) 1 格，哨兵/非法值 1 格）；有效样本量较小（n=5<30），区间估计不稳定；观测独立性依赖研究设计假设，数据本身无法检验；不能由本分析作因果推断。\n【补充分析（探索性，不替代主分析）】全指标组间比较（2 个数值指标，Holm 校正）：显著：value oneway_anova p=1.628e-05(校正p=3.256e-05) eta_squared=0.9129519129519122"
+}

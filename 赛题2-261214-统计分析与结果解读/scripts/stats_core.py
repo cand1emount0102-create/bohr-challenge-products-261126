@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import math
 import os
@@ -833,7 +834,7 @@ def describe_array(values, unit=None, total_n=None) -> dict:
 
 
 def descriptive_all(clean: dict) -> dict:
-    out = {"columns": {}, "categorical": {}, "notes": []}
+    out = {"columns": {}, "categorical": {}, "date_columns": {}, "notes": []}
     dic = clean["dictionary"]
     for col in clean["header"]:
         unit = _dictionary_for_col(dic, col)[0]
@@ -849,6 +850,28 @@ def descriptive_all(clean: dict) -> dict:
             out["categorical"][col] = {"n": len(vc), "levels": counts,
                                        "proportion": {k: round(v / max(1, len(vc)), 6)
                                                       for k, v in counts.items()}}
+            # 日期型文本列画像：只认无歧义格式（年在前/ISO），不猜 DD/MM 顺序、不改原值
+            _iso = []
+            _raw_n = 0
+            for r in clean["records"]:
+                _v = r.get(col)
+                if isinstance(_v, str) and _v.strip():
+                    _raw_n += 1
+                    _ok, _ = cl.normalize_datetime(_v)
+                    if _ok:
+                        _iso.append(_ok)
+            if _raw_n >= 3 and len(_iso) / max(1, _raw_n) >= 0.8:
+                try:
+                    _dts = sorted(_dt.date.fromisoformat(x[:10]) for x in _iso)
+                    _span = (_dts[-1] - _dts[0]).days if _dts else None
+                except ValueError:
+                    _span = None
+                out["date_columns"][col] = {
+                    "n_nonblank": _raw_n, "n_parsed": len(_iso),
+                    "parse_rate": round(len(_iso) / max(1, _raw_n), 4),
+                    "min": min(_iso), "max": max(_iso), "span_days": _span,
+                    "n_unique": len(set(_iso)),
+                    "note": "按无歧义日期格式（年在前/ISO）归一；未猜 DD/MM 与 MM/DD 顺序；原值保留在 clean_table.csv"}
     return out
 
 
@@ -1038,6 +1061,48 @@ def sig_text(p) -> str:
     return f"p = {p:.4g}"
 
 
+def is_identifier_column(clean: dict, col: str) -> bool:
+    """判断数值列是否为标识列（id/编号/序号或严格连续整数且唯一）：此类列不要求物理单位、不参与统计推断。"""
+    vals = [r.get(col) for r in clean["records"] if isinstance(r.get(col), (int, float))]
+    if not vals:
+        return False
+    if not all(abs(float(v) - round(float(v))) < 1e-9 for v in vals[:300]):
+        return False
+    nm = _norm_key(col)
+    if nm in ("id", "no", "num", "number", "code", "index", "idx", "rowid", "序号", "编号", "样本号",
+              "记录号", "编号id", "sampleid", "recordid"):
+        return True
+    if nm.endswith("id") or nm.endswith("编号") or nm.endswith("序号") or nm.endswith("号码"):
+        return True
+    sv = sorted(set(float(v) for v in vals))
+    try:
+        sequential = (len(sv) == len(vals)) and (sv[-1] - sv[0] == len(sv) - 1)
+    except Exception:
+        sequential = False
+    return bool(sequential)
+
+
+def is_identifier_column(clean: dict, col: str) -> bool:
+    """判断数值列是否为标识列（id/编号/序号或严格连续整数且唯一）：此类列不要求物理单位、不参与统计推断。"""
+    vals = [r.get(col) for r in clean["records"] if isinstance(r.get(col), (int, float))]
+    if not vals:
+        return False
+    if not all(abs(float(v) - round(float(v))) < 1e-9 for v in vals[:300]):
+        return False
+    nm = _norm_key(col)
+    if nm in ("id", "no", "num", "number", "code", "index", "idx", "rowid", "序号", "编号", "样本号",
+              "记录号", "编号id", "sampleid", "recordid"):
+        return True
+    if nm.endswith("id") or nm.endswith("编号") or nm.endswith("序号") or nm.endswith("号码"):
+        return True
+    sv = sorted(set(float(v) for v in vals))
+    try:
+        sequential = (len(sv) == len(vals)) and (sv[-1] - sv[0] == len(sv) - 1)
+    except Exception:
+        sequential = False
+    return bool(sequential)
+
+
 def high_missing_fields(clean: dict, warn: float = 0.2, severe: float = 0.5) -> list[dict]:
     """字段缺失率告警：>=warn(20%) 记 warn；>=severe(50%) 记 severe（不建议用于推断）。"""
     out = []
@@ -1085,8 +1150,9 @@ INFER_WORDS = ("检验", "差异", "比较", "显著", "相关", "关联", "关�
 GROUP_WORDS_EXT = ("组间", "两组", "三组", "多组", "不同", "差异", "比较", "分组", "品种", "种类",
                    "类别", "类型", "species", "class", "group", "between", "compare", "difference",
                    "anova", "cultivar", "treatment")
-CORR_WORDS_EXT = ("相关", "关联", "关系", "线性", "趋势", "correlation", "relationship",
+CORR_WORDS_EXT = ("相关", "关联", "关系", "线性", "correlation", "relationship",
                   "association", "pearson", "spearman", "correlate")
+TREND_WORDS = ("趋势", "随时间", "时间变化", "时间趋势", "trend", "over time", "time series", "temporal")
 PAIRED_WORDS_EXT = ("配对", "前后", "治疗前", "治疗后", "同一", "自身对照", "pre", "post",
                     "before", "after", "paired", "repeated measure", "baseline")
 CAT_WORDS_EXT = ("列联", "卡方", "分类变量", "频率", "占比", "比例", "构成", "交叉表",
@@ -1249,16 +1315,39 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
     has_cat_word = _kw_hit(task_kw, CATASSOC_WORDS) or _kw_hit(task_kw, CAT_WORDS_EXT)
     has_reg_word = _kw_hit(task_kw, REG_WORDS_EXT)
     has_one_word = _kw_hit(task_kw, ONE_WORDS_EXT)
+    has_trend_word = _kw_hit(task_kw, TREND_WORDS)
+
+    # 日期列检测（只认无歧义格式；供“时间趋势”任务使用）
+    _date_cols = []
+    for _c in cols:
+        if clean["col_types"].get(_c) == "numeric":
+            continue
+        _n = _ok = 0
+        for _r in clean["records"][:500]:
+            _v = _r.get(_c)
+            if isinstance(_v, str) and _v.strip():
+                _n += 1
+                _iso, _ = cl.normalize_datetime(_v)
+                if _iso:
+                    _ok += 1
+        if _n >= 3 and _ok / max(1, _n) >= 0.8:
+            _date_cols.append(_c)
 
     has_desc_word = _kw_hit(task_kw, DESC_WORDS)
     has_infer_word = _kw_hit(task_kw, INFER_WORDS) or has_group_word or has_corr_word \
         or has_paired_word or has_cat_word or has_reg_word or has_one_word
 
     # 3) 任务只要求描述/清洗：不替用户做未经要求的推断
-    if task_present and has_desc_word and not has_infer_word:
+    if task_present and (has_desc_word or has_trend_word) and not has_infer_word:
         return {"type": "descriptive_only", "approach": "task_intent_descriptive",
-                "rationale": "任务说明只要求描述统计/数据质量/清洗汇总，未要求组间比较、关联或检验；"
-                             "仅输出描述统计与质量证据（不强行做推断）"}
+                "time_trend_task": bool(has_trend_word),
+                "date_columns": _date_cols,
+                "rationale": ("任务要求时间变化/趋势并（主要）要求描述：给出日期列画像与描述统计，"
+                              "另在补充分析中用 Spearman 与按天 OLS 斜率（Holm 校正，探索性）给趋势证据；"
+                              "不把时间趋势当因果")
+                if has_trend_word else
+                ("任务说明只要求描述统计/数据质量/清洗汇总，未要求组间比较、关联或检验；"
+                 "仅输出描述统计与质量证据（不强行做推断）")}
 
     # 4) 单样本参考值（仅当任务提到参考值/one-sample 且能解析出 mu0）
     if has_one_word and best_val:
@@ -1339,6 +1428,13 @@ def detect_design(clean: dict, task_text: str = "", case_dict: dict | None = Non
                     "rationale": (f"两个连续变量 {xcol} 与 {target} 的关联问题；"
                                   f"先做分布/异常/线性检查，再在 Pearson 与 Spearman 间按前提选择；"
                                   f"其余数值变量见补充相关矩阵")}
+
+    # 9b) 时间趋势（任务含趋势语义 + 有日期列）
+    if has_trend_word and _date_cols:
+        return {"type": "descriptive_only", "approach": "task_intent_descriptive",
+                "time_trend_task": True, "date_columns": _date_cols,
+                "rationale": "任务要求时间趋势：日期列 " + ", ".join(_date_cols) +
+                             " 画像 + 描述统计；补充分析给 Spearman/按天 OLS 趋势（Holm 校正，探索性），不作因果结论"}
 
     # 10) 退化：仅描述
     return {"type": "descriptive_only",
@@ -2596,7 +2692,8 @@ def supplementary_analyses(clean: dict, design: dict, analysis: dict, descriptiv
     """
     sup: dict = {"note": "补充分析仅作探索性证据（各 family 内 Holm 校正），不替代预先规定的主分析；"
                          "未经多重比较校正的单个显著结果不得单独作为结论。",
-                 "correlation_matrix": [], "simple_models": [], "group_outcomes": []}
+                 "correlation_matrix": [], "simple_models": [], "group_outcomes": [],
+                 "time_trends": []}
     header = clean["header"]
     numeric = [c for c in header if clean["col_types"][c] == "numeric"]
     gc = design.get("group_col")
@@ -2679,6 +2776,58 @@ def supplementary_analyses(clean: dict, design: dict, analysis: dict, descriptiv
                 o["p_holm"] = None
                 o["significant_holm"] = False
         sup["group_outcomes"] = outs
+    # 4) 日期列时间趋势（探索性：Spearman/Pearson 与“按天 OLS 斜率”，Holm 校正）
+    _dcols = (descriptive or {}).get("date_columns") or {}
+    if _dcols and numeric:
+        trends = []
+        for dcol in _dcols:
+            parsed = []
+            for r in clean["records"]:
+                v = r.get(dcol)
+                if isinstance(v, str) and v.strip():
+                    iso, _ = cl.normalize_datetime(v)
+                    if iso:
+                        try:
+                            parsed.append((_dt.date.fromisoformat(iso[:10]), r))
+                        except ValueError:
+                            continue
+            if len(parsed) < 5:
+                continue
+            base = min(p[0] for p in parsed)
+            for vc in numeric:
+                if vc == dcol:
+                    continue
+                xs, ys = [], []
+                for _d, r in parsed:
+                    val = r.get(vc)
+                    if isinstance(val, (int, float)):
+                        xs.append(float((_d - base).days))
+                        ys.append(float(val))
+                n = len(xs)
+                if n < 5 or np.ptp(np.asarray(xs, float)) == 0 or np.ptp(np.asarray(ys, float)) == 0:
+                    continue
+                x = np.asarray(xs, float)
+                y = np.asarray(ys, float)
+                rho, ps = stats.spearmanr(x, y)
+                pr, pp = stats.pearsonr(x, y)
+                fit = _ols_design(x.reshape(-1, 1), y, n, 1)
+                b, se = float(fit["beta"][1]), float(fit["se"][1])
+                tv = b / se if se > 0 else float("nan")
+                pv = float(2 * stats.t.sf(abs(tv), n - 2)) if np.isfinite(tv) else float("nan")
+                tcrit = float(stats.t.ppf(0.975, n - 2))
+                trends.append({"date_col": dcol, "outcome": vc, "n": n,
+                               "unit": _dictionary_for_col(clean["dictionary"], vc)[0],
+                               "spearman_rho": fnum(rho), "spearman_p": fnum(ps),
+                               "pearson_r": fnum(pr), "pearson_p": fnum(pp),
+                               "slope_per_day": fnum(b),
+                               "slope_ci95": [fnum(b - tcrit * se), fnum(b + tcrit * se)],
+                               "slope_p": fnum(pv), "r_squared": fnum(fit["r2"])})
+        if trends:
+            adj = holm_adjust([t["spearman_p"] for t in trends])
+            for t, pa in zip(trends, adj):
+                t["spearman_p_holm"] = fnum(pa)
+                t["significant_holm"] = bool(pa is not None and pa < ALPHA)
+            sup["time_trends"] = trends
     return sup
 
 
@@ -2699,6 +2848,13 @@ def build_supplementary_note(sup: dict, design: dict) -> str:
         parts.append(f"单变量 OLS 对照（目标 {sm[0]['outcome']}，{len(sm)} 个预测变量，Holm 校正）：" +
                      f"Holm 后显著 {len(sig)} 个；R² 最高：" +
                      "；".join(f"{m['predictor']} R²={m['r_squared']:.3f}, 斜率={m['slope']:.4g}" for m in top))
+    tt = sup.get("time_trends") or []
+    if tt:
+        sig = [x for x in tt if x.get("significant_holm")]
+        parts.append(f"时间趋势（日期列 {tt[0]['date_col']} × {len(tt)} 个数值指标，Spearman 与按天 OLS 斜率，Holm 校正；探索性）：" +
+                     (("Holm 后显著：" + "；".join(
+                         f"{x['outcome']} ρ={x['spearman_rho']:.3f}(校正p={x['spearman_p_holm']:.4g}), "
+                         f"斜率/天={x['slope_per_day']:.4g}" for x in sig)) if sig else "Holm 校正后无显著趋势"))
     go = sup.get("group_outcomes") or []
     if go:
         ok = [o for o in go if o.get("p_value") is not None]

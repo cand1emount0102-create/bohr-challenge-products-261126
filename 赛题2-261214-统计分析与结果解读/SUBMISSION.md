@@ -1,7 +1,8 @@
-# Q2 统计分析与结果解读 · 作品说明（v4）
+# Q2 统计分析与结果解读 · 作品说明（v5）
 
-> 提交包只含文本：`SKILL.md`、`scripts/`（9 个 Python，含 `viz.py`）、`references/`（6 篇）、
-> `templates/`（2 个可复用模板）、`requirements.txt`、本文件、`GITHUB_URL.txt`。
+> 提交包只含文本：`SKILL.md`、`scripts/`（9 个 Python，含 `viz.py`）、`references/`（7 篇，含 `failure-cases.md`）、
+> `templates/`（2 个可复用模板）、`examples/`（最小调用示例：合成输入 + 示意输出，均标示例）、
+> `requirements.txt`、本文件、`GITHUB_URL.txt`。
 > 运行时的表、报告、图表与结果由 Skill 在 `/app/output` 现场生成，不进提交包（提交包无二进制文件）。
 
 ## 好任务
@@ -15,7 +16,8 @@
 4. **异常值被直接删/盖帽而没有说明**；多重比较不校正、事后挑显著配对；
 5. **数字不可复算**：代码换台机器因版本/种子不同结果变，报告数字与落盘表对不上；
 6. **契约字段写死**：换一个案例的 `output_contract` 就缺字段；
-7. **任务只要求描述却被强行做检验**，或要求回归/数据库查询/图表时只能手工拼凑。
+7. **任务只要求描述却被强行做检验**，或要求回归/数据库查询/图表时只能手工拼凑；
+8. **证据被淹没**：把几千条变更塞进 `result.json`，评审读不到结论与定位。
 
 这道题值得做，是因为它把“统计正确性 + 方法规范 + 可复算 + 结果解读 + 图表/数据库证据”同时变成可检查、可交付的工作流。
 
@@ -32,34 +34,37 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 ```
 
 内部顺序固定：**发现输入/任务意图 → 读 `case.json` 的 `output_contract` → 读数据字典/SQLite 表结构
-→ 不插补清洗（逐格留痕）→ 描述统计 → 识别设计（纯描述/单样本/配对/两组/多组/列联/相关/回归）
+→ 不插补清洗（逐格留痕）→ 描述统计（含日期列画像）→ 识别设计（纯描述/单样本/配对/两组/多组/列联/相关/回归/时间趋势）
 → 前提检验 → 按先验规则选方法 → 效应量 + 95% CI → 仅总体显著才做 Holm 事后比较 → 补充探索分析
 → 可读解释 → 配图与图表选择依据 → 独立复核 → 契约语义/类型落位 → 第二遍逐字节复跑比对**。
 
-### v4 关键设计（每项对应题面点名的失败模式）
+### 关键设计（每项对应题面点名的失败模式）
 
 | 设计 | 对应问题 |
 |-|-|
 | 运行时读 `output_contract`，按语义槽 + 别名 + JSON-Schema(`properties/schema`) + **类型感知**落位 | 契约字段逐案例变化，写死字段名/拿对象填标量会判字段不全或类型错 |
 | 按内容/角色认输入（CSV/TSV/XLSX/JSON 记录/SQLite；JSON/YAML 字典），不认文件名 | 隐藏案例文件名形态不同，写死路径即崩 |
-| **任务意图门控**：纯描述/质量检查（且明确不要求推断）→ `descriptive_only`，status=success，不强行推断 | 避免把描述任务做成一堆未要求的检验；有推断语义才选设计 |
+| **任务意图门控**：纯描述/质量检查（且明确不要求推断）→ `descriptive_only`，status=success，不强行推断；否定子句先剔除；ASCII 关键词按词边界匹配 | 避免把描述任务做成一堆未要求的检验；避免“不要求推断检验”被当推断意图、`compressive` 命中 `pre` 误判配对 |
 | R01–R10 外置规则：哨兵/空白/ND/`<LOD`/越界/文本/单位后缀/空白归一/整行重复/分类标签规范化 | 缺失不当 0、真值 0 不误删；`IRIS-SETOSA` 不把 3 组算成 5 组 |
-| 重复行保留首条删除其余并登记 kept_row + locator；`--duplicate-policy flag_only` 可切 | 样本量守恒且可回查，不静默丢行 |
+| 重复行保留首条删除其余并登记 kept_row + locator；`--duplicate-policy flag_only` 可切并写入待确认问题 | 样本量守恒且可回查，不静默丢行；独立重复可保留 |
 | **不插补**：缺失在 `clean_table.csv` 保持空，`missing_states.csv` 逐格登记 | 不给缺失填均值/中位数伪造观测 |
-| 缺失率 ≥20% 告警、≥50% 标 severe；多表/SQLite 多表未分析部分写入 `uncertainty` | “缺失比例过高”“多表”不被静默忽略 |
+| 缺失率 ≥20% 告警、≥50% 标 severe；多表/SQLite 多表未分析部分写入 `uncertainty` 与 `clarification_questions` | “缺失比例过高”“多表”不被静默忽略 |
 | **SQLite 多表/QC/查询**：只读打开、列全库表与字段类型（`db_profile.json`）；辅助 QC 表（lower/upper/unit）匹配主表字段名 → 自动作为单位/物理可行域参与清洗；`case.json`/`.sql`/task 中只读 SQL 可当表分析并留 `sql_evidence.json` | 数据库字段单位、QC 范围、多表/查询失败都不静默；拒绝写操作 |
 | 异常值双条件只标记（稳健 z>3.5 且越过 Tukey 1.5×IQR 内篱笆，或 3×IQR 远端点），**不删不盖帽**；另给剔除标记行的敏感性对照 | 零膨胀/强偏态下不误标一片正常上尾值；异常可能是真实极端观测 |
 | 前提检验（Shapiro-Wilk / Levene / 独立性说明）先于方法选择；规则写死在 `stats_core.py` 并同时报告敏感性对照 | 防止“三组套两样本 t”“非正态小样本套参数”“换方法凑显著” |
 | 规则化方法选择：Student/Welch t、Mann-Whitney；ANOVA/Welch ANOVA/Kruskal-Wallis + Holm 事后；配对 t/Wilcoxon；Pearson(Fisher z)/Spearman(bootstrap)；卡方/Fisher + Cramér's V；单样本 t/Wilcoxon；多元线性回归 OLS | 方法由分布与设计决定，不是拍脑袋 |
-| 效应量与 CI 必给且 `lower ≤ estimate ≤ upper`：Hedges' g、η²/ω²、ε²、Cohen's dz、rank-biserial、r/ρ/R²、Cramér's V、回归 R²(bootstrap CI)/f²、每列/每组均值 95% CI | 只给 p 值 = 未完成；CI 不当作个体范围 |
+| 效应量与 CI 必给且 `lower ≤ estimate ≤ upper`：Hedges' g、η²/ω²、ε²、Cohen's dz、rank-biserial、r/ρ/R²、Cramér's V、回归 R²(bootstrap CI)/f²、每列/每组均值 95% CI；`ci_test_consistency` 核对 p 与 CI 是否跨 0 同向 | 只给 p 值 = 未完成；CI 不当作个体范围；p 与区间分歧会显式警示 |
 | 回归完整诊断：系数 b/SE/t/p/95% CI/标准化 β、整体 F、调整 R²、残差 Shapiro、Breusch-Pagan、VIF/条件数、Durbin-Watson | 回归不只报 R²；异方差/共线/自相关会显式告警 |
-| **补充分析（探索性、Holm 校正、不替代主分析）**：连续变量相关矩阵、分组设计全指标总体检验、单变量 OLS 对照 | 多指标/多变量案例不遗漏证据，同时避免选择性报告 |
+| **补充分析（探索性、Holm 校正、不替代主分析）**：连续变量相关矩阵、全指标总体检验、单变量 OLS 对照、日期列时间趋势（Spearman/按天 OLS） | 多指标/多变量/时间序列证据不遗漏，同时避免选择性报告 |
 | **图表与图表选择**：缺失率条形图、分布直方图+均值/中位数线、Q-Q、箱线图+散点+均值 CI、散点+OLS 线+CI 带、回归残差图、配对连线+差值图、列联比例堆叠条；写 `chart_selection.json` | 覆盖“图表选择”，不用只有均值的柱状图/双 Y 轴误图；所有图标注 n/单位/字段 |
-| 解释由实际数字生成：区分统计显著与实际意义、不做因果/证明化表述、不显著不说“证明无差异”、写不适用条件与剩余不确定性、附异常值/补充分析边界 | 防止 p 值误读与越界结论 |
-| `verify_stats.py` 独立复核：从 `clean_table.csv` 重算行数/哨兵残留/未插补/描述/主检验统计量与 p（含回归/单样本）/效应量/CI 自洽/契约覆盖/异常值只标记 | 报告数字与落盘表同源、可复算；不过则降级 `partial` |
+| **证据集中呈现**：`evidence_index` 把题面七类情形（缺失值/异常值/重复记录/统计假设/图表选择/代码运行/数据库字段）逐项映射到 handled/摘要/证据定位，报告 §0 生成对照表 | 评审不必自行翻找；缺项/不适用项一目了然 |
+| **可读优先的 `result.json`**：超长审计数组（changes/outlier_flags/missing_states/out_of_bounds）只内联前 100–120 条，配 `*_total`/`*_truncated`/`*_file`；含 `input_snapshot`（sha256/字节/编码/行数/输入文件清单） | 避免 1MB JSON 被截断导致结论与证据被淹没；完整审计仍在 CSV/JSON；输入可核验 |
+| **主动列待确认问题**：`clarification_questions`（单位未声明、重复口径、高缺失机制、异常真假、数据库多表合并、纯描述/未识别设计、缺字典），每条带当前处理/为何重要/证据 | 体现“口径不明时主动追问而不是硬算”，并写进报告 §6.1 |
+| 解释由实际数字生成：区分统计显著与实际意义、不做因果/证明化表述、不显著不说“证明无差异”、写不适用条件与剩余不确定性、附异常值/补充分析/时间趋势边界 | 防止 p 值误读与越界结论 |
+| `verify_stats.py` 独立复算：从 `clean_table.csv` 重算行数/哨兵残留/未插补/描述/主检验统计量与 p（含回归/单样本）/效应量（同口径 Hedges' g）/CI 自洽/CI 与检验一致/异常值只标记/证据索引/契约覆盖 | 报告数字与落盘表同源、可复算；不过则降级 `partial` |
 | 固定种子 `SEED=20261214`、记录依赖版本（`requirements.txt`）、第二遍复跑逐字节比对（含 PNG，`work/determinism.json`） | “换台机器/重跑就变”的复现问题 |
 | 退化场景：空表/无表/损坏 SQLite → `failed` 不造假表；零方差/小样本/单样本组/未识别设计/高缺失/秩亏/高共线 → `partial` 或降级并写明 | 异常有确定处置，不掩盖、不编造 |
-| 兼容契约常用字段别名：`data_quality`、`summary_stats`、`visualizations`、`conclusion`、`sample_size`、`p_value`、`test_statistic`、`effect_size_value`、`ci_lower/ci_upper`、`coefficients` 等 | 换契约命名也能落到真实值而非空默认 |
+| 兼容契约常用字段别名：`data_quality`、`summary_stats`、`visualizations`、`conclusion`、`sample_size`、`p_value`、`test_statistic`、`effect_size_value`、`ci_lower/ci_upper`、`coefficients`、`clarification_questions`、`evidence_index`、`input_snapshot` 等 | 换契约命名也能落到真实值而非空默认 |
 
 ### 输入与输出
 
@@ -71,13 +76,14 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
   `supplementary_simple_models.csv`（如适用）、`regression_coefficients.csv`（如适用）、
   `figures.json`、`chart_selection.json`、`fig_*.png`、`analysis_report.md`、`usage.md`、`verification.json`、
   `run_manifest.json`、`code/`（运行脚本快照）、`result.json`；SQLite 另有 `db_profile.json`、`sql_evidence.json`。
+- 最小调用示例：`examples/`（合成 12 行输入 + 示意输出摘录，明确标注示例、非正式结果）。
 
 ### 适用与不适用
 
 - **适用**：有表（可选字典）的科研数据描述统计、数据质量记录、两组/多组/配对比较、连续变量相关、分类变量列联、
-  单样本与参考值比较、线性回归解释；要求效应量、95% CI、图表、可读解释与可复算。
+  单样本与参考值比较、线性回归解释、日期列/趋势的探索性描述；要求效应量、95% CI、图表、可读解释与可复算。
 - **不适用**：实验方案设计、样本量估算、论文写作、机器学习预测建模/因果推断；没有数据不编造。
-  仅做统计前的最小清洗，不替代完整数据清洗课题；观察性数据只做关联、不作因果推断。
+  仅做统计前的最小清洗，不替代完整数据清洗课题；观察性数据只做关联/时间趋势探索，不作因果推断。
 
 ## 好效果
 
@@ -85,7 +91,7 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 下面是**本地复刻案例**（UCI Concrete 1030 行转写件 + `cases/_faults.json` 注入的故障 + 字典 + 本地示意契约）
 与**本地构造/合成泛化案例**上的同输入对照；**不是平台分数，也不是正式案例结果**。
 
-| 本地评测维度（本地口径） | 无 Skill 基线（按题面失败模式复刻） | 本 Skill（v4） |
+| 本地评测维度（本地口径） | 无 Skill 基线（按题面失败模式复刻） | 本 Skill（v5） |
 |-|-:|-:|
 | 实际效果（40） | 15.4 | **40.0** |
 | 使用增益（25） | 0（单跑无对照，口径记 0） | **25.0** |
@@ -99,7 +105,7 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 不做前提检验、只报 Pearson r 与 p 值并写成“证明水泥用量提高抗压强度”；本 Skill 对同一份输入：
 
 - 行数守恒 `1034 = 1005 + 29`，29 行重复全部有 `kept_row + locator`；缺失 14 格按状态登记、**未插补**；
-  异常值双条件只标记 65 个（不删/不盖帽）；
+  异常值双条件只标记 65 个（不删/不盖帽）；缺失率告警与待确认问题（重复口径/异常真假）写入 `clarification_questions`；
 - 设计识别为相关分析；Shapiro-Wilk 显示两变量正态性不满足 → 主方法 Spearman ρ=0.4614
   （bootstrap 95% CI [0.4141, 0.5093]，p<0.001），Pearson r=0.4883（Fisher z CI [0.4397, 0.5340]，R²=0.213）
   作为预先规定的敏感性对照；解释区分统计显著与实际意义、不做因果表述；
@@ -107,22 +113,30 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
   `supplementary.json`/`correlation_matrix.csv`/`supplementary_simple_models.csv`，明确标探索性；
 - 生成并保存确定性配图：`fig_missingness.png`、`fig_distributions.png`、`fig_qq_plots.png`、
   `fig_correlation_scatter.png`（+ `chart_selection.json` 说明图表选择依据）；
-- 独立复核 **12/12**、第二遍复跑逐字节一致（**21 个文件含 4 张 PNG**）；脚本夹具自测 **20/20**；
-- 泛化烟雾测试 **10/10**（本地复刻/合成输入，非平台案例）：Iris 三组+改名嵌套契约、Wine 三组
+- `result.json` **122,779 字节**（v4 为 1,025,387 字节，−88%）：`changes` 内联 120/3954 条并指向
+  `change_log.csv`；`evidence_index` 七类齐全；`input_snapshot` 记 sha256/编码/行数/输入文件；`ci_test_consistency`
+  对相关分析标 `applies=false` 并说明原因（效应量 CI 不做跨 0 对照）；
+- 独立复核 **14/14**、第二遍复跑逐字节一致（**21 个文件含 4 张 PNG**）；夹具自测 **22/22**；
+- 泛化烟雾测试 **11/11**（本地复刻/合成输入，非平台案例）：Iris 三组+改名嵌套契约、Wine 三组
   （class 数值 1/2/3）+别名契约、SQLite 只读输入+相关、配对设计、空表→failed、损坏 SQLite→failed、
-  纯描述任务（不强行推断、9/9 复核）、Concrete 多元回归（R²=0.606、12/12 复核）、
-  SQLite 多表 QC 限值合并、SQLite 只读 SQL 查询当表分析。
+  纯描述任务（不强行推断、11/11 复核）、Concrete 多元回归（R²=0.606、14/14 复核）、
+  SQLite 多表 QC 限值合并、SQLite 只读 SQL 查询当表分析、日期列趋势（跨度 59 天、Holm 后显著）；
+- 最小调用示例（`examples/`）实跑：合成 12 行（2 缺失）→ 两组 Student t、Hedges' g=5.23（95% CI [2.68, 7.79]）、
+  复核 14/14、`clarification_questions=[]`（标识列 `id` 不再误报单位未声明）。
 
-### v4 相对 v3 的实质变化（按平台反馈“更完整、更严谨”补齐）
+### v5 相对 v4 的实质变化（按平台反馈“更完整、更严谨”补齐）
 
-1. **意图门控**：纯描述/质量任务不再被强制做推断；明确否定子句（“不要求推断检验”）不再误触发检验。
-2. **图表**：按变量类型/设计生成确定性 PNG（含图表选择原则与误用规避），补齐“图表选择/可视化”。
-3. **回归与单样本**：多元 OLS（系数/CI/标准化 β/R² CI/F/残差/BP/VIF/DW）与单样本 t/Wilcoxon，
-   不再只有两组/多组/配对/相关/列联。
-4. **补充分析**：全变量相关矩阵、全指标组间比较、单变量 OLS（均 Holm 校正、标探索性），适配多变量数据（如 Concrete）。
-5. **数据库**：SQLite 全库表/字段类型 profile、辅助 QC 表限值合并、只读 SQL 查询当表分析、写语句拒绝。
-6. **契约鲁棒性**：语义映射扩充 + 类型感知（标量不再被对象误填），常见别名/别名数组/质量对象直接落到真实值。
-7. **绝对路径与防漏**：`run_case.py` 默认 `/input`→`/app/work`→`/app/output`，SKILL.md 强制绝对路径命令。
+1. **`result.json` 可读化**：审计数组上限内联 + `*_total/*_truncated/*_file` 指针（本地复刻 1.0MB → 0.12MB），
+   完整审计仍在 CSV/JSON；新增 `input_snapshot` 记录输入 sha256/字节/编码/行数/文件清单。
+2. **`evidence_index`**：题面七类情形 → 是否处理/摘要/证据定位，报告 §0 对照表，缺项可一眼看到。
+3. **`clarification_questions`**：单位未声明、重复行口径、高缺失机制、异常值真假、SQLite 多表、纯描述/未识别设计、
+   缺字典 → 写明当前处理/为何重要/证据，不静默猜测。
+4. **`ci_test_consistency`**：p 显著性与关键估计 95% CI 是否跨 0 同向；不一致会写入 `uncertainty` 并提示同时看效应量与区间。
+5. **日期与趋势**：日期列画像（无歧义格式，不猜日月顺序）+ 时间趋势补充分析（Spearman/按天 OLS，Holm 校正，标探索性）。
+6. **独立复核同口径**：修正小样本下复核用 Cohen's d 而主分析用 Hedges' g 的口径差异（现统一 g），
+   极小样本（示例 n=5+5）复核也通过；新增 `ci.test_consistency` 与 `evidence_index.topics` 两项检查（14 项）。
+7. **生态/可复用**：新增 `examples/`（最小调用示例）与 `references/failure-cases.md`（16 条真实失败案例与处置），
+   并把“标识列不做单位追问”等细节固化。
 
 ### 已知局限（如实写）
 
@@ -131,16 +145,19 @@ python "$SKILL_DIR/scripts/verify_stats.py" --out /app/output --work /app/work
 2. 平台基线由 Harbor worker 生成，本地基线是按题面点名的失败模式复刻的对照，不等于平台基线；
    本地分只用于防退步与找缺陷，**不预测平台分**；
 3. 重复行口径：默认删除清洗后整行完全重复（保留首条）；若隐藏案例的重复是独立实验重复，可用
-   `--duplicate-policy flag_only`（已在 `uncertainty` 明示）；
+   `--duplicate-policy flag_only`（已在 `clarification_questions` 与 `uncertainty` 明示）；
 4. 异常值只标记不删除，敏感性对照可能显示不稳健，此时解释会明说“需人工复核”；
 5. 不做单位换算（只核对单位后缀/字典单位，不一致或未知按 `unit_unknown` 排除并记不确定）；
-6. 回归仅线性 OLS（不做自动交互/非线性/因果推断）；图表依赖 matplotlib（缺失时降级记录，不影响统计结果与复核）；
-7. 若平台环境缺 xlrd/openpyxl，旧 `.xls` 可能无法读；优先 XLSX/CSV/SQLite（依赖见 `requirements.txt`）。
+6. 回归仅线性 OLS（不做自动交互/非线性/因果推断）；时间趋势仅探索性线性/秩趋势，不建时间序列模型；
+7. 图表依赖 matplotlib（缺失时降级记录，不影响统计结果与复核）；若平台环境缺 xlrd/openpyxl，旧 `.xls` 可能无法读；
+8. `result.json` 内联的审计数组有上限（默认 120/100 条），完整清单在独立文件；如契约要求全量数组，
+   可读 `change_log.csv`/`outlier_flags.csv`/`missing_states.json` 或调整 `CAP_*` 常量。
 
 ## 复现
 
 ```bash
-python scripts/selftest.py                                                 # 20 项夹具自测
+python scripts/selftest.py                                                 # 22 项夹具自测
 python scripts/run_case.py --input /input --work /app/work --out /app/output
 python scripts/verify_stats.py --out /app/output --work /app/work
+python scripts/run_case.py --input examples/input --work /tmp/q2_ex_work --out /tmp/q2_ex_out   # 最小示例
 ```

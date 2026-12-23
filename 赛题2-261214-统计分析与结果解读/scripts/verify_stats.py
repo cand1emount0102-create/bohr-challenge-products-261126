@@ -127,16 +127,13 @@ def recompute_test(test_name: str, clean_rows: list[dict], records: list[dict], 
                 buckets.setdefault(str(g), []).append(float(v))
         lv = sorted(buckets)
         a, b = np.asarray(buckets[lv[0]]), np.asarray(buckets[lv[1]])
-        if name == "student_t":
-            t, p = stats.ttest_ind(a, b, equal_var=True)
+        if name in ("student_t", "welch_t"):
+            t, p = stats.ttest_ind(a, b, equal_var=(name == "student_t"))
             sp = math.sqrt(((a.size - 1) * a.var(ddof=1) + (b.size - 1) * b.var(ddof=1)) / (a.size + b.size - 2))
-            eff = (a.mean() - b.mean()) / sp
-            return {"stat": float(t), "p": float(p), "effect": float(eff), "kind": "d"}
-        if name == "welch_t":
-            t, p = stats.ttest_ind(a, b, equal_var=False)
-            sp = math.sqrt(((a.size - 1) * a.var(ddof=1) + (b.size - 1) * b.var(ddof=1)) / (a.size + b.size - 2))
-            eff = (a.mean() - b.mean()) / sp
-            return {"stat": float(t), "p": float(p), "effect": float(eff), "kind": "d"}
+            # 与主分析同口径：Hedges' g = J * Cohen's d（小样本校正）
+            J = 1 - 3 / (4 * (a.size + b.size) - 9)
+            eff = J * (a.mean() - b.mean()) / sp
+            return {"stat": float(t), "p": float(p), "effect": float(eff), "kind": "g"}
         u, p = stats.mannwhitneyu(a, b, alternative="two-sided")
         eff = 2 * float(u) / (a.size * b.size) - 1
         return {"stat": float(u), "p": float(p), "effect": float(eff), "kind": "rb"}
@@ -358,6 +355,24 @@ def verify(out_dir: str, work_dir: str | None = None) -> dict:
     add(checks, "outlier_policy.flag_only",
         sr.get("row_accounting", {}).get("kept_rows") == len(clean_rows) and os_.get("removed_rows", 0) == 0,
         f"异常标记 {os_.get('n_flagged', 0)} 个，删除行 {os_.get('removed_rows', 0)}；clean_table 行数 {len(clean_rows)} 未因异常减少")
+
+    # 区间与检验一致性（p<alpha 与关键估计 95% CI 是否跨 0 同向）
+    cic = sr.get("ci_test_consistency") or {}
+    if cic:
+        ok_cic = True
+        if cic.get("applies") and cic.get("consistent") is False:
+            ok_cic = False
+        add(checks, "ci.test_consistency", ok_cic,
+            f"applies={cic.get('applies')} p={cic.get('p_value')} CI=[{cic.get('ci_lower')}, {cic.get('ci_upper')}] "
+            f"consistent={cic.get('consistent')}")
+    else:
+        add(checks, "ci.test_consistency", False, "缺少 ci_test_consistency 字段")
+
+    # 题面七类情形覆盖索引
+    ex = sr.get("evidence_index") or []
+    topics = [x.get("topic") for x in ex if isinstance(x, dict)]
+    ok_ex = (len(ex) == 7 and all(x.get("evidence") and x.get("handled") for x in ex))
+    add(checks, "evidence_index.topics", bool(ok_ex), f"topics={topics}")
 
     # 契约覆盖
     contract = {}

@@ -65,3 +65,13 @@
   r=(R+−R−)/(R++R−) 的 bootstrap CI；均值差 CI 同时给 bootstrap 与非参数对照。
 - 相关矩阵/单变量 OLS/全指标组间比较属于探索性补充：p 值在各 family 内做 Holm 校正；
   效应量仍报告 η²/ε²/R²/r/ρ，但不得用其单独下结论；主分析的效应量与 CI 不受补充分析影响。
+
+
+## v5：区间与检验结论一致性
+
+- `ci_test_consistency`：对“均值/中位数差”类检验（Student t/Welch t/Mann-Whitney/配对 t/Wilcoxon/单样本 t 与 Wilcoxon），
+  检查 `p<0.05` 是否与关键估计 95% CI 是否跨 0 同向：
+  - 一致 → `consistent=true`；
+  - 不一致（小样本/边界情形下 bootstrap 中位数差 CI 与秩检验可能分歧）→ `consistent=false`，
+    写入 `uncertainty`，解释中提示“同时报告效应量、CI 与 p，不单凭其中之一下结论”；
+  - 相关/方差解释/回归 R² 等效应量 CI 不做跨 0 对照（`applies=false`），只保证 `lower ≤ estimate ≤ upper`。

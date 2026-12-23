@@ -76,3 +76,21 @@
   契约字段不确定时查看 `work/_contract_report.json` 的 `defaulted_by_type`/`missing`。
 - `result.json` 顶层自带 `data_quality`、`supplementary`、`figures`、`conclusion`、`sample_size`、`p_value`、
   `test_statistic`、`effect_size_value`、`ci_lower`、`ci_upper`、`reproducibility`、`db_profile`、`sql_query`。
+
+
+## v5：result.json 可读性与新增证据字段
+
+- 超长审计数组只内联前若干条，完整清单在独立文件（同目录 `*_file` 指向）：
+  `changes`（≤120 条，`changes_total`/`changes_truncated`/`change_log_file`）、
+  `outlier_flags`（≤100 条，`outlier_flags_total`/`outlier_flags_file`）、
+  `data_quality.missing_states`（≤100 条，`missing_states_total`/`missing_states_file`）、
+  `data_quality.out_of_bounds`（≤100 条，`out_of_bounds_total`/`out_of_bounds_file`）。
+  这样 `result.json` 保持可读（复刻案例 ~0.12MB），完整审计仍可从 CSV/JSON 回查。
+- `evidence_index`：七类情形（缺失值/异常值/重复记录/统计假设/图表选择/代码运行/数据库字段）
+  → `{topic, handled, summary, evidence[]}`；报告 §0 输出同表。
+- `clarification_questions`：`{topic, question, current_handling, why_it_matters, evidence}`；
+  覆盖单位未声明、重复行口径、高缺失、异常值真假、SQLite 多表合并、纯描述/未识别设计、缺字典。
+- `ci_test_consistency`：`{applies, test, p_value, ci_lower, ci_upper, consistent, note}`。
+- `input_snapshot`：`table/table_sha256/table_bytes/encoding/header_line/preamble_lines/raw_rows/
+  dictionary_file/task_file/input_files[{rel,bytes,sha256}]`。
+- 契约若点名这些字段（如 `questions`/`evidence`/`snapshot`/`consistency`），`align_contract` 会按语义落到对应对象。

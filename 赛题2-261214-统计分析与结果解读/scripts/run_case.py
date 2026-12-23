@@ -205,6 +205,162 @@ def write_text(path, text):
 
 # ---------------------------------------------------------------- 计划与报告
 
+def ci_test_consistency(analysis: dict) -> dict:
+    """核对主检验 p 值结论与关键估计 95% CI 是否跨 0 的方向一致性（衡量“区间与检验结论一致”）。"""
+    t = analysis.get("test") or {}
+    ci = analysis.get("confidence_interval") or {}
+    name = analysis.get("test_name") or t.get("name") or ""
+    p = t.get("p_value")
+    lo, hi = ci.get("lower"), ci.get("upper")
+    diff_tests = {"student_t", "welch_t", "mann_whitney_u", "paired_t",
+                  "wilcoxon_signed_rank", "one_sample_t", "one_sample_wilcoxon"}
+    out = {"applies": bool(name in diff_tests and p is not None and lo is not None and hi is not None),
+           "test": name, "p_value": p, "ci_lower": lo, "ci_upper": hi, "alpha": sc.ALPHA}
+    if not out["applies"]:
+        out.update({"consistent": None,
+                    "note": "该检验的 CI 为效应量/方差解释/相关或描述性任务无推断，不做“CI 跨 0 vs p”对照"})
+        return out
+    lo_v, hi_v = float(lo), float(hi)
+    eps = 1e-12
+    excludes = (lo_v > eps) or (hi_v < -eps)
+    sig = bool(float(p) < sc.ALPHA)
+    ok = (excludes == sig)
+    out.update({"ci_excludes_zero": bool(excludes), "p_significant": sig, "consistent": bool(ok),
+                "note": ("p 结论与关键估计 95% CI 是否跨 0 一致"
+                         if ok else
+                         "p 显著性结论与 95% CI 是否跨 0 不一致（边界样本下 bootstrap 中位数差 CI 与秩检验可能不同）；"
+                         "已在解释中标注，引用时应同时看效应量与区间")})
+    return out
+
+
+def build_evidence_index(clean: dict, design: dict, analysis: dict, descriptive: dict,
+                         fig_info: dict, dictionary: dict, db_profile: dict | None) -> list[dict]:
+    """把题面点名的七类情形逐项映射到“是否处理 + 摘要 + 证据文件/字段定位”，便于评审直接核对。"""
+    ra = clean["row_accounting"]
+    os_ = clean.get("outliers_summary") or {}
+    dups = len(clean.get("dropped_rows") or [])
+    assumptions = analysis.get("assumptions") or {}
+    tests_done = [k for k, v in assumptions.items()
+                  if isinstance(v, dict) and (v.get("test") or v.get("p_value") is not None or v.get("pass") is not None)]
+    figs = fig_info.get("figures") or []
+    n_missing = len(clean.get("missing_cells") or [])
+    no_unit = [c for c in clean["header"] if clean["col_types"].get(c) == "numeric"
+               and not sc._dictionary_for_col(dictionary, c)[0]
+               and not sc.is_identifier_column(clean, c)]
+    dcols = list((descriptive.get("date_columns") or {}).keys())
+    if design.get("type") == "descriptive_only":
+        s_assume = "描述性任务未做推断检验（" + (design.get("rationale") or "") + "）"
+        h_assume = "not_applicable" if not assumptions else "yes"
+    else:
+        s_assume = (f"设计={design.get('type')}；前提检验：{', '.join(tests_done) or '—'}；"
+                    f"按先验规则选 {analysis.get('test_name') or '—'}，并报告敏感性对照")
+        h_assume = "yes"
+    fig_types = list(dict.fromkeys(str(f.get("chart_type")) for f in figs))
+    if db_profile:
+        s_db = (f"SQLite 只读 {len(db_profile.get('tables') or [])} 个表/视图，主表 {db_profile.get('table_chosen')}；"
+                f"字段类型/行数/辅助表见 db_profile.json；只读 SQL 见 sql_evidence.json；"
+                f"数据库辅助表提供的单位/QC 限值已参与清洗")
+        ev_db = ["db_profile.json", "sql_evidence.json", "field_profile.csv"]
+        h_db = "yes"
+    else:
+        s_db = ("输入非 SQLite 数据库；字段类型/单位/物理域已按字典与字段表核对"
+                + ("；未声明单位的数值字段：" + ", ".join(no_unit) if no_unit else "；数值字段均有字典单位"))
+        ev_db = ["field_profile.csv", "change_log.csv", "descriptive_stats.csv"]
+        h_db = "yes"
+    items = [
+        {"topic": "缺失值", "handled": "yes",
+         "summary": f"{n_missing} 个缺失格按状态（sentinel/blank/ND/<LOD/text）逐格登记、不插补；缺失率≥20% 告警字段 "
+                    f"{len(clean.get('high_missing') or [])} 个；越界 {len(clean.get('out_of_bounds') or [])} 格排除",
+         "evidence": ["missing_states.csv", "missing_states.json", "field_profile.csv", "clean_table.csv",
+                      "data_quality.missing_summary"]},
+        {"topic": "异常值", "handled": "yes",
+         "summary": f"稳健 z>3.5 且越 Tukey 1.5×IQR、或 3×IQR 远端点；标记 {os_.get('n_flagged', 0)} 个，"
+                    f"删除 0/盖帽 0；另给剔除标记行的敏感性对照（不替代主结果）",
+         "evidence": ["outlier_flags.csv", "stats_results.json#analysis.sensitivity", "outlier_flags"]},
+        {"topic": "重复记录", "handled": "yes",
+         "summary": f"原始 {ra.get('raw_rows')} 行（去空行/前言行）；清洗后完全重复删除 {dups} 行，保留 {ra.get('kept_rows')} 行；"
+                    f"逐行登记 kept_row / locator；可切 --duplicate-policy flag_only",
+         "evidence": ["change_log.csv", "dropped_rows.csv", "row_accounting"]},
+        {"topic": "统计假设", "handled": h_assume, "summary": s_assume,
+         "evidence": ["assumption_checks.csv", "descriptive_stats.csv", "stats_results.json#analysis.assumptions"]},
+        {"topic": "图表选择", "handled": ("yes" if figs else "not_applicable"),
+         "summary": (f"生成 {len(figs)} 张确定性 PNG：{', '.join(fig_types)}；图表选择依据与误用规避见 chart_selection.json"
+                     + (f"；日期列画像：{', '.join(dcols)}" if dcols else ""))
+                    if figs else f"未生成图：{fig_info.get('reason') or '任务不需要'}",
+         "evidence": ["figures.json", "chart_selection.json"] + [f["file"] for f in figs]},
+        {"topic": "代码运行", "handled": "yes",
+         "summary": f"固定随机种子 {sc.SEED}；依赖版本写入 environment；运行脚本快照 code/；独立复核 verification.json；"
+                    f"第二遍复跑逐字节比对 work/determinism.json",
+         "evidence": ["run_manifest.json", "verification.json", "code/", "reproducibility", "environment"]},
+        {"topic": "数据库字段", "handled": h_db, "summary": s_db, "evidence": ev_db},
+    ]
+    return items
+
+
+def build_clarifications(clean: dict, design: dict, analysis: dict, dictionary: dict,
+                         db_profile: dict | None, uncertainty: list) -> list[dict]:
+    """列出“需要人工确认才能进一步定论”的问题（当前处理方式已写明，不静默猜测）。"""
+    qs: list[dict] = []
+    no_unit = [c for c in clean["header"] if clean["col_types"].get(c) == "numeric"
+               and not sc._dictionary_for_col(dictionary, c)[0]
+               and not sc.is_identifier_column(clean, c)]
+    if no_unit:
+        qs.append({"topic": "字段单位", "question": f"字段 {', '.join(no_unit)} 未声明单位，请确认物理单位/量纲。",
+                   "current_handling": "按原值报告统计量，不做单位换算、不猜测量纲；跨字段比较量级时需谨慎",
+                   "why_it_matters": "单位不明时量级、效应量的实际意义与物理越界判断都可能被误读",
+                   "evidence": "field_profile.csv（unit=未声明）/ descriptive.columns.*.unit"})
+    ra = clean.get("row_accounting") or {}
+    dropped = int(ra.get("dropped_rows") or len(clean.get("dropped_rows") or []))
+    if dropped > 0:
+        qs.append({"topic": "重复行口径",
+                   "question": f"已按“清洗后整行完全相同”删除 {dropped} 行重复记录；请确认这些是导出重复而非独立实验重复。",
+                   "current_handling": "保留首条、删除其余并在 change_log.csv/dropped_rows.csv 留 kept_row 与 locator；"
+                                       "若属于独立重复实验，应改用 --duplicate-policy flag_only 保留全部行",
+                   "why_it_matters": "误删独立重复会缩小样本量并低估不确定性",
+                   "evidence": "dropped_rows.csv / change_log.csv / row_accounting"})
+    hm = clean.get("high_missing") or []
+    if hm:
+        qs.append({"topic": "高缺失字段",
+                   "question": "字段 " + "、".join(f"{x['field']}({100 * x['missing_rate']:.1f}%)" for x in hm) +
+                               " 缺失率较高，请确认缺失机制（随机/系统）及是否仍用于推断。",
+                   "current_handling": "该列仅在有效值上统计并照常报告；≥50% 标 severe 不建议用于强推断；未做插补",
+                   "why_it_matters": "非随机缺失会使有效样本有偏，完整案例分析不能代表总体",
+                   "evidence": "field_profile.csv / missing_states.csv / data_quality.high_missing_fields"})
+    os_ = clean.get("outliers_summary") or {}
+    if os_.get("n_flagged"):
+        qs.append({"topic": "异常值处置",
+                   "question": f"已标记 {os_['n_flagged']} 个潜在异常值（字段：{os_.get('by_field')}），请确认它们是录入错误还是真实极端观测。",
+                   "current_handling": "只标记不删除、不盖帽；主结果含全部有效观测，另给剔除标记行的敏感性对照",
+                   "why_it_matters": "若确为录入错误应修正后重算；若为真实极端值删除会低估变异",
+                   "evidence": "outlier_flags.csv / stats_results.json#analysis.sensitivity"})
+    if db_profile:
+        unlinked = [a for a in (db_profile.get("auxiliary") or []) if a.get("role") == "auxiliary_unlinked"]
+        if unlinked or len(db_profile.get("tables") or []) > 1:
+            tabs = "、".join(f"{a.get('table')}({a.get('rows')} 行,{a.get('role')})" for a in (db_profile.get("auxiliary") or []))
+            qs.append({"topic": "数据库多表",
+                       "question": f"数据库含多个表/视图（主表 {db_profile.get('table_chosen')}；其它：{tabs or '见 db_profile.json'}），请确认是否需要按主键/外键合并分析。",
+                       "current_handling": "主表单独分析；能按字段名匹配的 QC 限值/单位辅助表已作为约束合并；未能验证键关系的表未猜测 JOIN，"
+                                           "可给出只读 SQL（case.json 的 sql 字段）重新查询",
+                       "why_it_matters": "错误 JOIN 会造成重复计数或错配样本",
+                       "evidence": "db_profile.json / sql_evidence.json / uncertainty"})
+    if design.get("type") == "descriptive_only":
+        qs.append({"topic": "分析意图", "question": "当前任务描述只要求描述统计/质量检查，未做组间比较或关联检验；若需要推断，请指明分组变量、指标与比较/关联目标。",
+                   "current_handling": "按描述性任务交付描述统计、质量证据与图表，不输出未要求的检验结论",
+                   "why_it_matters": "推断问题需事先明确比较与设计，避免“先看数据再挑检验”的选择性推断",
+                   "evidence": "stats_results.json#design / task.md"})
+    elif design.get("approach") == "fallback":
+        qs.append({"topic": "分析设计", "question": "未能从任务说明/字典识别明确的设计（分组/配对/相关/回归），请确认期望的分析类型或提供显式 --spec。",
+                   "current_handling": "仅给描述统计与前提记录，不做未经设计的推断",
+                   "why_it_matters": "设计决定方法选择与效应量口径",
+                   "evidence": "stats_results.json#design"})
+    if any(str(n).startswith("未提供数据字典") for n in (dictionary.get("notes") or [])):
+        qs.append({"topic": "数据字典", "question": "输入未提供数据字典：字段单位、物理可行域与 QC 规则缺失，请补充确认。",
+                   "current_handling": "仅按字段名/数值形态清洗与统计；不推断单位，不做物理域越界判断",
+                   "why_it_matters": "缺少字典时越界值、单位错误与字段语义无法可靠判定",
+                   "evidence": "data_quality.dictionary_notes / field_profile.csv"})
+    return qs
+
+
 def build_uncertainty(clean: dict, design: dict, analysis: dict, dictionary: dict,
                        verification: dict | None = None) -> list[dict]:
     unc: list[dict] = []
@@ -366,7 +522,7 @@ def fmt_num(v, nd=4):
 def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, dictionary: dict,
                  interpretation: str, uncertainty: list, table_rel: str, contract_fields: list,
                  environment: dict, supplementary: dict | None = None,
-                 fig_info: dict | None = None) -> str:
+                 fig_info: dict | None = None, extras: dict | None = None) -> str:
     L = []
     L.append("# 统计分析报告（由 Skill 运行时生成）")
     L.append("")
@@ -380,6 +536,13 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
              f"Python {environment.get('python')} / numpy {environment.get('numpy')} / "
              f"scipy {environment.get('scipy')} / pandas {environment.get('pandas')}")
     L.append("")
+    L.append("## 0. 题面七类情形覆盖索引（详见 result.json 的 evidence_index）")
+    L.append("")
+    _ex = (extras or {}).get("evidence_index") or []
+    if _ex:
+        L.append(md_table(["情形", "是否处理", "摘要", "证据定位"],
+                          [[x["topic"], x["handled"], x["summary"], "；".join(x["evidence"])] for x in _ex]))
+        L.append("")
     L.append("## 1. 结果解读")
     L.append("")
     L.append(interpretation)
@@ -401,6 +564,9 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
     if clean["header_changes"]:
         L.append(f"- 表头规范化 {len(clean['header_changes'])} 列")
     L.append(f"- 数据字典：{dictionary.get('raw_path') or '未提供'}；单位/物理域见字段表")
+    for _dc, _dv in (descriptive.get("date_columns") or {}).items():
+        L.append(f"- 日期列 `{_dc}`：{_dv.get('min')} ~ {_dv.get('max')}（跨度 {_dv.get('span_days')} 天，"
+                 f"解析率 {_dv.get('parse_rate')}，{_dv.get('n_unique')} 个不同日期；{_dv.get('note')}）")
     _dbp = (clean.get("meta") or {}).get("db_profile")
     if _dbp:
         L.append(f"- 输入为 SQLite 只读数据库：共 {len(_dbp.get('tables') or [])} 个表/视图，"
@@ -485,6 +651,10 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
     L.append(f"- **方法选择**：{analysis.get('method_label')}（`{analysis.get('test_name') or 'not_tested'}`）")
     L.append(f"- **前提校验**：见 `assumption_checks.csv`（正态性 Shapiro-Wilk，方差齐性 Levene(median)，"
              f"独立性为设计假设）")
+    _cic = (extras or {}).get("ci_test_consistency") or {}
+    if _cic.get("applies"):
+        L.append(f"- **区间与检验一致性**：{_cic.get('note')}（p={fmt_num(_cic.get('p_value'), 6)}，"
+                 f"95% CI [{fmt_num(_cic.get('ci_lower'), 6)}, {fmt_num(_cic.get('ci_upper'), 6)}]）")
     L.append("")
     assumptions = analysis.get("assumptions") or {}
     arows = []
@@ -604,6 +774,18 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
             L.append("**单变量 OLS 对照（目标 ~ 单个预测变量；p 为 Holm 校正）**")
             L.append("")
             L.append(md_table(["预测变量", "目标", "n", "斜率", "斜率 95% CI", "R²", "Holm p", "显著"], rows))
+        if supplementary.get("time_trends"):
+            rows = [[t["date_col"], t["outcome"], t["n"], fmt_num(t.get("spearman_rho"), 4),
+                     fmt_num(t.get("spearman_p_holm"), 6), fmt_num(t.get("slope_per_day"), 6),
+                     f"[{fmt_num((t.get('slope_ci95') or [None, None])[0], 6)}, "
+                     f"{fmt_num((t.get('slope_ci95') or [None, None])[1], 6)}]",
+                     fmt_num(t.get("r_squared"), 4), "是" if t.get("significant_holm") else "否"]
+                    for t in supplementary["time_trends"]]
+            L.append("")
+            L.append("**日期列时间趋势（探索性；Spearman 与按天 OLS 斜率；Holm 校正）**")
+            L.append("")
+            L.append(md_table(["日期列", "指标", "n", "Spearman ρ", "Holm p", "斜率/天", "斜率 95% CI",
+                               "R²", "校正后显著"], rows))
         L.append("")
     if fig_info and fig_info.get("available") is not None:
         L.append("## 5B. 图表选择与可视化")
@@ -631,6 +813,15 @@ def build_report(clean: dict, design: dict, analysis: dict, descriptive: dict, d
     if not uncertainty:
         L.append("- 无额外未决项")
     L.append("")
+    _cq = (extras or {}).get("clarification_questions") or []
+    if _cq:
+        L.append("### 6.1 需要人工确认的问题（clarification_questions，未静默猜测）")
+        L.append("")
+        for q in _cq:
+            L.append(f"- **[{q.get('topic')}]** {q.get('question')}")
+            L.append(f"  - 当前处理：{q.get('current_handling')}")
+            L.append(f"  - 影响：{q.get('why_it_matters')}（证据：{q.get('evidence')}）")
+        L.append("")
     L.append("## 7. 来源定位与可核验性")
     L.append("")
     L.append(f"- 清洗表：`clean_table.csv`（{clean['row_accounting']['kept_rows']} 行，"
@@ -709,7 +900,9 @@ python "$SKILL_DIR/scripts/selftest.py"          # 自测（夹具）
 `run_manifest.json`、`code/`（本次运行的脚本快照）、`result.json`；回归还会多出
 `regression_coefficients.csv`，SQLite 输入多出 `db_profile.json` 与 `sql_evidence.json`。
 异常值只标记不改值（`outlier_flags.csv` 与敏感性对照）；缺失不插补；组均值附 95% CI；
-补充分析（相关矩阵/全指标比较/单变量 OLS）均为探索性并做 Holm 校正，不替代主分析。
+补充分析（相关矩阵/全指标比较/单变量 OLS/日期趋势）均为探索性并做 Holm 校正，不替代主分析。
+`result.json` 以可读为先：超长审计数组只内联前 100–120 条（`*_total` 为总数、`*_file` 为完整文件），
+并含 `evidence_index`（七类情形→证据）、`clarification_questions`（需人工确认项）、`ci_test_consistency`。
 
 ## 失败处理与维护
 
@@ -956,6 +1149,14 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
             interpretation = interpretation + "\n" + _sup_note
     except Exception:
         pass
+    ci_cons = ci_test_consistency(analysis)
+    if ci_cons.get("applies") and ci_cons.get("consistent") is False:
+        uncertainty.append({"item": "主检验 p 结论与关键估计 95% CI 是否跨 0 不一致",
+                            "reason": "小样本/边界情形下秩检验 p 值与 bootstrap 中位数差 CI 可能不同",
+                            "action": "reported_ci_test_discrepancy",
+                            "impact": "应同时报告效应量、CI 与 p，不单凭其中之一下结论"})
+    evidence_index = build_evidence_index(clean, design, analysis, descriptive, fig_info, dictionary, db_profile)
+    clarifications = build_clarifications(clean, design, analysis, dictionary, db_profile, uncertainty)
 
     # 7) 输出 artifacts 清单 + 代码快照
     code_dir = os.path.join(out, "code")
@@ -1007,6 +1208,12 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
     if supplementary.get("simple_models"):
         sources.append({"locator": "supplementary.json#simple_models",
                         "claim": f"{len(supplementary['simple_models'])} 个单变量 OLS 对照（Holm 校正）"})
+    if supplementary.get("time_trends"):
+        sources.append({"locator": "supplementary.json#time_trends",
+                        "claim": f"{len(supplementary['time_trends'])} 个指标相对日期列的趋势检验（Spearman/按天 OLS，Holm 校正，探索性）"})
+    for _dc, _dv in (descriptive.get("date_columns") or {}).items():
+        sources.append({"locator": f"stats_results.json#descriptive.date_columns.{_dc}",
+                        "claim": f"日期列 {_dc} 范围 {_dv.get('min')} ~ {_dv.get('max')}（跨度 {_dv.get('span_days')} 天，解析率 {_dv.get('parse_rate')}）"})
     if analysis.get("coefficients"):
         sources.append({"locator": "regression_coefficients.csv",
                         "claim": "回归系数、标准误、t、p、95% CI 与标准化 β"})
@@ -1037,6 +1244,9 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         "dictionary_units": dictionary.get("units"),
         "dictionary_bounds": dictionary.get("bounds"),
         "dictionary_notes": dictionary.get("notes"),
+        "evidence_index": evidence_index,
+        "clarification_questions": clarifications,
+        "ci_test_consistency": ci_cons,
         "alpha": sc.ALPHA,
         "random_seed": sc.SEED,
         "environment": env,
@@ -1057,11 +1267,20 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
     _test = analysis.get("test") or {}
     _eff = analysis.get("effect_size") or {}
     _ci = analysis.get("confidence_interval") or {}
+    # result.json 走"可读优先"：超长审计数组只内联前 N 条（完整清单在独立 CSV/JSON 文件，字段含 *_total 与 *_file）
+    CAP_CHANGES, CAP_OUTLIERS, CAP_MISSING, CAP_OOB = 120, 100, 100, 100
+    _ch_all, _of_all = clean["change_log"], outlier_flags
+    _ms_all, _oob_all = clean["missing_cells"], clean["out_of_bounds"]
     data_quality = {
         "row_accounting": clean["row_accounting"],
         "missing_summary": missing_summary,
-        "missing_states": clean["missing_cells"],
-        "out_of_bounds": clean["out_of_bounds"],
+        "missing_states": _ms_all[:CAP_MISSING],
+        "missing_states_total": len(_ms_all),
+        "missing_states_truncated": len(_ms_all) > CAP_MISSING,
+        "missing_states_file": "missing_states.csv",
+        "out_of_bounds": _oob_all[:CAP_OOB],
+        "out_of_bounds_total": len(_oob_all),
+        "out_of_bounds_file": "change_log.csv",
         "outliers_summary": out_summary,
         "high_missing_fields": clean.get("high_missing") or [],
         "field_profile": clean["field_profile"],
@@ -1121,12 +1340,18 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         },
         "descriptive_stats": descriptive,
         "cleaned_table": "clean_table.csv",
-        "changes": clean["change_log"],
+        "changes": _ch_all[:CAP_CHANGES],
+        "changes_total": len(_ch_all),
+        "changes_truncated": len(_ch_all) > CAP_CHANGES,
+        "change_log_file": "change_log.csv",
         "dropped_rows_count": len(clean["dropped_rows"]),
         "row_accounting": clean["row_accounting"],
         "missing_summary": missing_summary,
         "outliers": out_summary,
-        "outlier_flags": outlier_flags,
+        "outlier_flags": _of_all[:CAP_OUTLIERS],
+        "outlier_flags_total": len(_of_all),
+        "outlier_flags_truncated": len(_of_all) > CAP_OUTLIERS,
+        "outlier_flags_file": "outlier_flags.csv",
         "sample_size": int(_n_eff) if _n_eff is not None else clean["row_accounting"]["kept_rows"],
         "n_total": int(_n_eff) if _n_eff is not None else clean["row_accounting"]["kept_rows"],
         "p_value": _test.get("p_value"),
@@ -1157,6 +1382,26 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
         "chart_selection": fig_info.get("chart_selection"),
         "db_profile": db_profile,
         "sql_query": sql_info or None,
+        "evidence_index": evidence_index,
+        "clarification_questions": clarifications,
+        "ci_test_consistency": ci_cons,
+        "input_snapshot": {
+            "table": table_rel,
+            "table_sha256": (clean.get("meta") or {}).get("sha256"),
+            "table_bytes": (clean.get("meta") or {}).get("bytes"),
+            "encoding": ((clean.get("meta") or {}).get("encoding") or {}).get("encoding")
+                        if isinstance((clean.get("meta") or {}).get("encoding"), dict)
+                        else (clean.get("meta") or {}).get("encoding"),
+            "header_line": (clean.get("meta") or {}).get("header_line"),
+            "preamble_lines": (clean.get("meta") or {}).get("preamble"),
+            "raw_rows": clean["row_accounting"].get("raw_rows"),
+            "dictionary_file": dictionary.get("raw_path") or (disc.get("chosen") or {}).get("dictionary"),
+            "task_file": (disc.get("chosen") or {}).get("task"),
+            "input_files": [{"rel": f.get("rel"), "bytes": f.get("bytes"), "sha256": f.get("sha256")}
+                            for f in (disc.get("files") or [])],
+        },
+        "verbose_fields_note": "为便于阅读，result.json 中 changes / outlier_flags / data_quality.missing_states / "
+                               "out_of_bounds 只内联前 100–120 条；*_total 为总数，完整清单见对应 CSV/JSON 文件",
         "sources": sources,
         "uncertainty": uncertainty,
         "limitations": "观察性数据不能作因果推断；独立性为设计假设；显著不证明原假设为真；"
@@ -1216,7 +1461,10 @@ def run_pipeline(input_dir: str, work: str, out: str, spec_path: str | None = No
 
     report = build_report(clean, design, analysis, descriptive, dictionary,
                           values["interpretation"], values["uncertainty"], table_rel,
-                          contract_fields, env, supplementary, fig_info)
+                          contract_fields, env, supplementary, fig_info,
+                          {"evidence_index": evidence_index,
+                           "clarification_questions": clarifications,
+                           "ci_test_consistency": ci_cons})
     write_text(os.path.join(out, "analysis_report.md"), report)
     write_text(os.path.join(out, "usage.md"), build_usage(env, design, analysis, values["status"]))
     # 补 report/usage 的哈希进 manifest

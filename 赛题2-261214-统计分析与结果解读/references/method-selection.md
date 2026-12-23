@@ -120,3 +120,24 @@
 - 单变量 OLS：目标变量 ~ 各连续 predictor，斜率、CI、t、p、R²、Holm p；用于展示哪一变量解释度更高，
   但不得与多元模型或因果解释混同。
 - 所有补充结果写 `supplementary.json` 与 CSV，并在解释中标注“探索性、Holm 校正、不替代主分析”。
+
+
+## 9. v5 新增：时间趋势与“需人工确认”问题
+
+### 9.1 时间趋势（探索性，不替代主分析）
+- 触发：任务含趋势语义（趋势/随时间/时间变化/trend/over time/time series）**且**表中有可解析日期列。
+- 设计判定为 `descriptive_only`（`approach=task_intent_descriptive`, `time_trend_task=true`, 列出 `date_columns`）；
+  不把趋势当因果，也不强行做前后测配对。
+- 计算（`supplementary.time_trends`，按 Holm 校正）：每个连续指标相对“距最早日期的天数”的
+  Spearman ρ、Pearson r、按天 OLS 斜率（含 95% CI、p、R²）；`n<5` 或零方差跳过。
+- 报告 §5A 表格 + 解释末尾“时间趋势（探索性）”一段；同时在 `uncertainty` 注明观察性时间顺序不等于因果。
+
+### 9.2 clarification_questions（主动说明而非硬算）
+- 单位未声明字段 → 请确认单位；当前按原值报告、不换算。
+- 删除重复行>0 → 请确认是导出重复还是独立实验重复（后者改 `--duplicate-policy flag_only`）。
+- 缺失率≥20% → 请确认缺失机制及是否仍用于强推断。
+- 有异常标记 → 请确认录入错误还是真实极端值（当前只标记+敏感性）。
+- SQLite 多表 → 请确认是否需按主键/外键合并（当前主表单独分析，辅助 QC 限值表已合并）。
+- 纯描述任务或未识别设计 → 如需要推断，请指明分组/指标/参考值或提供 `--spec`。
+- 未提供数据字典 → 请补充单位与物理可行域。
+- 每条问题都带 `current_handling / why_it_matters / evidence`，写入 `result.json`、`stats_results.json` 与报告 §6.1。
