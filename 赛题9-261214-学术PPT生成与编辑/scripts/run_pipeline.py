@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Q9 v2 一键流水线（鲁棒版）：inspect → analyze → figures → (import|draft) → edit/version → build → render → check → finalize。
+"""Q9 v3 一键流水线：inspect → analyze → figures → 模型主笔(证据 brief/校验) → edit/version → build → render → check → finalize。
 
 设计要点（针对平台隐藏案例的稳定性）：
   · 任何一步失败都不提前中止：记录 rc/耗时/日志到 work/pipeline_log.json，继续后续步骤；
   · 最终一定执行 finalize_result（即使缺 deck/verification 也产出诚实 status=partial 的 result.json）；
-  · 已有 v2 交付版且未指定 --redraft 时保留 Agent 审阅改写过的版本；
+  · v3 默认要求执行 Agent 以内容作者身份写 work/authored_deck.json；prepare 只准备证据，脚本不代写正文；
+  · 同一命令复跑：有 authored_deck.json 即校验并继续；--phase prepare/finish 可显式控制；
+  · --legacy-auto 保留 v2 的自动拼句/旧 importing 流程，仅作无模型或 starting_deck 兼容；
   · 编辑与版本化（Q9 核心）：versions/v1|v2、edit_log.json（逐页 before/after/change/reason）、
     version_history.json（what/why/rollback）。
 
@@ -123,6 +125,10 @@ def main():
     ap.add_argument("--edits", default=None, help="Agent 编辑计划 JSON（默认自动发现 work/edit_plan.json）")
     ap.add_argument("--redraft", action="store_true", help="重新起草 v1 并重新编辑（会重置版本快照）")
     ap.add_argument("--no-bundle", action="store_true")
+    ap.add_argument("--phase", choices=("auto", "prepare", "finish"), default="auto",
+                    help="v3 主路径：prepare 生成逐篇证据 brief 后停下；finish 校验模型主笔并交付；auto 按 authored 文件自动选择")
+    ap.add_argument("--authored", default=None, help="模型主笔 JSON（默认 work/authored_deck.json）")
+    ap.add_argument("--legacy-auto", action="store_true", help="兼容 v2 自动摘句；不用于 v3 质量主路径")
     a = ap.parse_args()
     py = sys.executable
     work = os.path.abspath(a.work)
@@ -161,6 +167,49 @@ def main():
     run_step("3/9 extract_figures", [py, pys("extract_figures.py"), "--work", work], logdir, records)
 
     spec_path = os.path.join(work, "deck_spec.json")
+    authored_path = os.path.abspath(a.authored) if a.authored else os.path.join(work, "authored_deck.json")
+    authored_mode = (not a.legacy_auto) and not bool(str(inp.get("starting_deck") or "").strip())
+    if authored_mode:
+        if a.phase == "prepare" or (a.phase == "auto" and not os.path.isfile(authored_path)):
+            rcb = run_step("3b content_studio_prepare",
+                           [py, pys("content_studio.py"), "prepare", "--work", work, "--config", cfg],
+                           logdir, records, timeout=180)
+            gate = {"required": True, "ok": rcb == 0, "authored_path": authored_path,
+                    "brief_md": os.path.join(work, "authoring_brief.md"),
+                    "brief_json": os.path.join(work, "authoring_brief.json"),
+                    "instruction": ("请读取 authoring_brief.md 与 authoring_brief.json，以学术作者身份写 authored_deck.json；"
+                                    "然后运行 content_studio.py validate 修正，再复跑同一命令或 --phase finish。")}
+            dump_json(os.path.join(work, "content_gate.json"), gate)
+            print("\n=== [AUTHORING_REQUIRED] 证据已就绪，等待模型主笔 ===")
+            print(f"brief : {gate['brief_md']}")
+            print(f"output: {authored_path}")
+            print("流水线已移到内容质量门：没有模型撰写的 authored_deck.json 时不会退回自动拼句、不会伪成交付。")
+            return 0 if rcb == 0 else 2
+
+        rca = run_step("4/9 content_studio_assemble",
+                       [py, pys("content_studio.py"), "assemble", "--work", work, "--authored", authored_path],
+                       logdir, records, timeout=180)
+        if rca != 0 or not os.path.isfile(spec_path):
+            gate = {"required": False, "ok": False, "authored_path": authored_path,
+                    "validation": os.path.join(work, "authored_validation.json"),
+                    "instruction": "模型主笔稿未通过内容校验：按作者校验错误修正 authored_deck.json 后再运行 --phase finish。"}
+            dump_json(os.path.join(work, "content_gate.json"), gate)
+            print("\n=== [AUTHORING_VALIDATION_FAILED] 不合规稿未进入构建 ===")
+            print(f"详见 {gate['validation']}；修正 authored_deck.json 后复跑，不要绕过校验。")
+            return 2
+        gate = {"required": False, "ok": True, "authored_path": authored_path,
+                "validation": os.path.join(work, "authored_validation.json"),
+                "instruction": "模型主笔已通过原文可追溯性/篇幅/角色/数值校验并组装为 v1。"}
+        dump_json(os.path.join(work, "content_gate.json"), gate)
+        # authored is the v1 draft; the following deterministic structural edit
+        # creates a genuine v2 with per-slide before/after and reasons.
+        dump_json(os.path.join(work, "version_history.json"),
+                  [{"version": "v1", "what": "执行 Agent 基于逐篇证据库撰写的完整汇报初稿",
+                    "why": "先确保内容主线、结论先行表述与原图标注均由作者理解后组织，而非摘句拼接",
+                    "rollback": "保留在 work/versions/v1/deck_spec.json；后续结构编辑可回退到本稿"}])
+        cur = load_json(spec_path, {}) or {}
+        cur_ver = "v1"
+
     cur = load_json(spec_path, {}) or {}
     cur_ver = str((cur.get("meta") or {}).get("version") or "")
 
@@ -172,10 +221,16 @@ def main():
         shutil.rmtree(os.path.join(work, "versions"), ignore_errors=True)
         cur, cur_ver = {}, ""
 
-    existing_v2 = os.path.isfile(spec_path) and cur_ver == "v2"
+    existing_v2 = (not authored_mode) and os.path.isfile(spec_path) and cur_ver == "v2"
     if existing_v2:
         print(f"\n=== [4/9 draft|import] ===\n已有 v2 交付版 {spec_path}，保留（如需重起草加 --redraft）")
         print("\n=== [5/9 edit_deck] ===\n已有 v2 交付版，跳过编辑")
+    elif authored_mode:
+        # edit_deck snapshots v1, applies --auto/Agent plan, and records v2.
+        ec = [py, pys("edit_deck.py"), "--work", work, "--config", cfg]
+        edits = a.edits or os.path.join(work, "edit_plan.json")
+        ec += ["--edits", edits] if os.path.isfile(edits) else ["--auto"]
+        run_step("5/9 edit_deck", ec, logdir, records)
     else:
         has_start = bool(str(inp.get("starting_deck") or "").strip())
         rc4 = 0
