@@ -78,6 +78,8 @@ def resolve_field_meta(header, units, bounds, tokens, rows, sample=200, roles=No
         vals = 0
         nonblank = 0
         date_vals = 0
+        leading_zero = 0
+        date_like_v = 0
         for r in rows[:sample]:
             raw = r[j] if j < len(r) else ""
             s_raw = strip_text(raw)
@@ -85,16 +87,32 @@ def resolve_field_meta(header, units, bounds, tokens, rows, sample=200, roles=No
                 continue
             nonblank += 1
             if looks_like_datetime(s_raw):
-                date_vals += 1
+                date_like_v += 1
+            if re.match(r"^0\d+$", s_raw):
+                leading_zero += 1
             st, dec, _ = classify_cell(raw, tokens)
             if dec is not None:
                 vals += 1
+        datetime_like = nonblank > 0 and date_like_v / nonblank >= 0.8
+        role_v = lookup(roles, name)[0]
+        role_low = str(role_v or "").casefold()
+        low_name = str(name).casefold()
+        name_id = bool(re.search(
+            r"(^|[^a-z0-9])(id|code|no|num|number|编号|序号|样本号|样品号|受试者|患者|站点|测点)([^a-z0-9]|$)",
+            low_name)) or low_name in ("id", "code", "no")
+        lz_id = (leading_zero >= 1 and nonblank >= 2 and leading_zero / nonblank >= 0.2)
+        id_like = (not datetime_like) and (
+            role_low in ("id", "identifier", "key", "primary_key", "sample_id", "subject_id",
+                         "patient_id", "record_id", "code", "site_id", "station_id")
+            or name_id or lz_id)
         meta[name] = {"unit": unit, "bounds": b,
                       "unit_source": u_src, "bounds_source": b_src,
-                      "role": lookup(roles, name)[0],
-                      "numeric": nonblank > 0 and vals / nonblank >= 0.5,
+                      "role": role_v,
+                      "numeric": (nonblank > 0 and vals / nonblank >= 0.5) and not id_like,
+                      "id_like": bool(id_like),
+                      "leading_zero_values": leading_zero,
                       "parse_rate": round(vals / nonblank, 4) if nonblank else 0.0,
-                      "datetime_like": nonblank > 0 and date_vals / nonblank >= 0.8}
+                      "datetime_like": datetime_like}
     return meta
 
 
@@ -218,6 +236,42 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
     field_meta = resolve_field_meta(header, units, bounds, tokens, rows, roles=roles)
     rules = derive_rules(header, field_meta, workorder_text, dup_policy)
 
+    # ---------------- 单位列（每行一个单位）识别 ----------------
+    # 有些表不给单元格加单位后缀，而是单列 `unit/units/单位` 说明本行数值的单位。
+    # 仅当表里**恰好一个数值测量列**且该列有非空单位字符串时才启用，避免误把
+    # 长表里的 value/sd/n 多列一并按同一单位换算。换算仍走同一套双向/回滚/拒绝登记逻辑。
+    def _norm_col(x):
+        return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", strip_text(str(x)).casefold())
+
+    _UNIT_COL_NAMES = {"unit", "units", "uom", "unitofmeasure", "unitname",
+                       "单位", "计量单位", "量纲", "measurementunit"}
+    unit_col_idx = None
+    for j, nm in enumerate(header):
+        if _norm_col(nm) in _UNIT_COL_NAMES:
+            unit_col_idx = j
+            break
+    apply_unit_col = None
+    if unit_col_idx is not None:
+        meas_fields = [h for h in header
+                       if (field_meta.get(h) or {}).get("numeric")
+                       and not (field_meta.get(h) or {}).get("id_like")
+                       and not (field_meta.get(h) or {}).get("datetime_like")]
+        if len(meas_fields) == 1:
+            cand = meas_fields[0]
+            sample_units = []
+            for i in range(min(len(rows), 200)):
+                u = strip_text(rows[i][unit_col_idx]) if unit_col_idx < len(rows[i]) else ""
+                if u:
+                    sample_units.append(u)
+            if sample_units and sum(1 for u in sample_units if unit_known(u)) / len(sample_units) >= 0.5:
+                apply_unit_col = cand
+
+    def row_unit_for(i: int):
+        if apply_unit_col is None or unit_col_idx is None:
+            return None
+        u = strip_text(rows[i][unit_col_idx]) if unit_col_idx < len(rows[i]) else ""
+        return u or None
+
     def src_line(i: int) -> int:
         return line_numbers[i] if i < len(line_numbers) else i + 2
 
@@ -257,11 +311,28 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
     # 两者都只标记不改值（工单 W4）。
     numeric_stats = {}
     for j, name in enumerate(header):
+        if (field_meta.get(name) or {}).get("id_like"):
+            numeric_stats[name] = {"n": 0, "n_zero": 0, "zero_share": 0.0,
+                                   "scale_kind": "id_field_no_numeric_stats"}
+            continue
         vals = []
+        _tgt = (field_meta.get(name) or {}).get("unit")
         for i in kept_idx:
-            st, dec, _ = classify_cell(rows[i][j] if j < len(rows[i]) else "", tokens)
-            if dec is not None:
-                vals.append(float(dec))
+            st, dec, _info = classify_cell(rows[i][j] if j < len(rows[i]) else "", tokens)
+            if dec is None:
+                continue
+            if name == apply_unit_col and not _info.get("unit"):
+                ru = row_unit_for(i)
+                if ru:
+                    if _tgt:
+                        if unit_key(ru) != unit_key(_tgt):
+                            conv, _rec = unit_convert(dec, ru, _tgt, _info.get("decimals"))
+                            if conv is None:
+                                continue
+                            dec = conv
+                    else:
+                        continue
+            vals.append(float(dec))
         stt = robust_stats(vals)
         fences = None
         if len(vals) >= 8:
@@ -302,6 +373,18 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
             fmeta = field_meta.get(name) or {}
             target_unit = fmeta.get("unit")
             src_unit = info.get("unit")
+            if not src_unit and apply_unit_col == name:
+                src_unit = row_unit_for(i)
+
+            if fmeta.get("id_like"):
+                # 标识列（样本号/编号/带前导零的代码）：只做空白归一，保留前导零与原始写法，
+                # 不做数值化（避免 "001" 被写成 1）、不参与异常/单位换算。
+                new = strip_text(raw)
+                if new != raw:
+                    _log_change(i, name, raw, new, "R02", "normalize_text", loc,
+                                "标识列：仅去首尾/连续空白，保留前导零与原始写法（未数值化）")
+                new_row.append(new)
+                continue
 
             if st in ("sentinel", "blank", "nd", "lod"):
                 state = {"sentinel": "ND", "blank": "blank", "nd": "ND", "lod": "<LOD"}[st]
@@ -423,8 +506,27 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
             new_row.append(new)
         clean_rows.append(new_row)
 
+    # 单位列：数值已换算到目标单位的行，同步把 unit 列标签改写为目标单位（拒绝换算的行保留原单位）
+    if apply_unit_col and unit_col_idx is not None:
+        _tgt_u = (field_meta.get(apply_unit_col) or {}).get("unit")
+        if _tgt_u:
+            _refused_rows = {r.get("row_id") for r in unit_records["refused"]
+                             if r.get("field") == apply_unit_col}
+            _ucol_name = header[unit_col_idx]
+            for k, i in enumerate(kept_idx):
+                if (i + 1) in _refused_rows:
+                    continue
+                _cur = clean_rows[k][unit_col_idx] if unit_col_idx < len(clean_rows[k]) else ""
+                if strip_text(_cur) != strip_text(_tgt_u):
+                    _loc_u = f"{src_name}#L{src_line(i)}#{_ucol_name}"
+                    _log_change(i, _ucol_name, _cur, _tgt_u, "R07", "normalize_unit_label", _loc_u,
+                                f"数值已换算为 {_tgt_u}，同步更新单位列标签")
+                    clean_rows[k][unit_col_idx] = _tgt_u
+
     # ---------------- R13 近似重复与主键冲突（只标记，不静默合并） ----------------
     def canon_cell(raw, name):
+        if (field_meta.get(name) or {}).get("id_like"):
+            return ("TXT", strip_text(raw).casefold())
         st, dec, info = classify_cell(raw, tokens)
         fm = field_meta.get(name) or {}
         if st in ("blank", "sentinel", "nd", "lod"):
@@ -587,7 +689,13 @@ def run(table_path, work, out, dictionary_path=None, metric_rules_path=None,
                 "documents": snap,
                 "note": "只在 work/ 留副本；源文件未写回、未覆盖"})
     # 解析后的词表/单位/边界落盘：下游报告与复核复用同一份，不再各自猜路径
+    id_like_fields = sorted(h for h in header if (field_meta.get(h) or {}).get("id_like"))
     parsed_inputs = {"tokens": tokens, "units": units, "bounds": bounds, "roles": roles,
+                     "id_like_fields": id_like_fields,
+                     "unit_column": header[unit_col_idx] if unit_col_idx is not None else None,
+                     "unit_column_applied_to": apply_unit_col,
+                     "leading_zero_fields": sorted(
+                         h for h in header if (field_meta.get(h) or {}).get("leading_zero_values", 0) > 0),
                      "primary_key": pk_declared or (pk_cols[0] if pk_cols else None),
                      "primary_key_inferred": pk_inferred}
     write_json(os.path.join(work, "parsed_inputs.json"), parsed_inputs)

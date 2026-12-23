@@ -51,3 +51,4 @@ row_id,field,state,raw_value,kept_value,rule_id
 1. 每个被标为 ND / `<LOD` / blank 的格子，清洗表里必须是空（脚本 `no_imputation` 检查）。
 2. 清洗表空单元数 = sidecar 三态记录数（脚本 `empty_cells_consistent` 检查）。
 3. 报告中四态计数之和应等于缺失总数；`真值0` 单独计数、不计入缺失率。
+4. 哨兵/非法数值（如 -999）在报告里单列第五类并说明"按 R03 转 ND"：四态中计入 ND，但 raw_value 与 R03 逐条留在 `missing_states.csv`，可与真实 ND token 区分。

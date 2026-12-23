@@ -1,6 +1,6 @@
 ---
 name: research-table-cleaning-audit
-description: 科研汇总表清洗与审核技能（数据字典 + 指标单位/QC 规则 + 清洗工单驱动）。当输入是带编码/存储故障的科研表格（CSV/TSV/XLSX 多 sheet/记录型 JSON/SQLite，可能多表），需要区分缺失四态、识别完全/近似重复与主键冲突、可逆单位转换、日期 ISO 归一、按分布标记异常，并产出与结果表逐数一致的字段级质量报告与可复核 result.json 时使用。不插补、不推断总体统计量。
+description: 科研汇总表清洗与审核技能（数据字典 + 指标单位/QC 规则 + 清洗工单驱动）。当输入是带编码/存储故障的科研表格（CSV/TSV/XLSX 多 sheet/记录型 JSON/SQLite/UTF-16，可能多表），需要区分缺失四态、识别完全/近似重复与主键冲突、可逆单位转换（后缀/表头/单位列）、日期 ISO 归一、按分布标记异常，并产出与结果表逐数一致的字段级质量报告与可复核 result.json 时使用。不插补、不推断总体统计量。
 ---
 
 # 科研汇总表清洗与审核
@@ -65,6 +65,8 @@ python "$SKILL_DIR/scripts/discover_inputs.py" --input /input --work work
 ```
 - 按**内容**认文件角色（table / dictionary / metric_rules / workorder / case / task / database），
   不依赖文件名；置信度 < 0.4 的文件要人工确认，判错用 `--set table=<文件名>` 覆盖。
+- 编码按 BOM→UTF-16 启发→解码质量评分探测（utf-16/utf-8-sig/gb18030/cp1252/latin-1…），
+  UTF-16（含无 BOM）与中文编码均可读；编码审计（BOM、替换字符、NUL 字节）写进报告与 manifest。
 - 多个表文件都会被识别：主表走完整流程，其余表分别清洗到 `output/tables/<表名>/`（不跨表合并，除非有主键映射依据）。
 - 没有单独工单文件时，回退读取 `task.md` 等说明文档中的工单段落。
 - 读 `work/01_contract.json`：把契约字段名逐条列出，作为交付清单。
@@ -88,7 +90,9 @@ python "$SKILL_DIR/scripts/clean_pipeline.py" --table <表> --dictionary <字典
 `approx_duplicates.csv`、`primary_key_conflicts.csv`、`missing_states.csv`、`outlier_flags.csv`、
 `rules.yaml`（R01–R13，含 condition/action/rationale/clause）、`unit_mapping.json`、
 `row_index_map.csv`、`work/row_accounting.json`、`work/parsed_inputs.json`。
-- R07 单位：同量纲双向换算并回滚校验；拒绝时保留数值、去后缀并登记原件（见 H4）。
+- R07 单位：同量纲双向换算并回滚校验（来源可为单元格后缀、`12.5 (mg/L)` 括号单位、表头括号、或单测量列的 `unit` 单位列）；拒绝时保留数值、去后缀并登记原件（见 H4）。
+- 标识列（`id/code/编号/序号` 或含前导零如 `001`）：只做空白归一，**保留前导零**，不做数值化/单位换算/异常诊断。
+- 数值写法：千分位（逗号/空格）、小数逗号、`e` 与 Unicode 科学计数（`1.2×10⁻³`）、`±` 区间不硬解析。
 - R12 日期/时间：无歧义格式归一为 ISO 8601（保留原时区、不假设时区）；日/月顺序有歧义则保留原文并登记拒绝。
 - R13 近似重复/主键冲突：归一化后相同或主键重复但字段不同，只标记不删不合并。
 
@@ -150,7 +154,7 @@ python "$SKILL_DIR/scripts/selftest.py"                                         
 | `verify_cleaning.py` | 独立复核（外部审计视角） | 退出码 1，明细入 `verification.json` |
 | `workorder.py` | 工单逐项核对（条目→类别→规则→证据→状态） | 工单缺失 → 列入不确定项 |
 | `sqlite_source.py` | 从 SQLite 只读导出表（NULL→空，原样保留） | 库损坏/无表 → 如实报错 |
-| `selftest.py` | 13 个反面/边界夹具自测（单位/去重/编码/表头/空表/近似重复与主键/单位拒绝/日期/说明行空行/YAML 兜底/双向换算/输入发现/表头单位兜底） | 任一项失败 → 退出码 1 |
+| `selftest.py` | 18 个反面/边界夹具自测（单位/去重/编码/表头/空表/近似重复与主键/单位拒绝/日期/说明行空行/YAML 兜底/双向换算/输入发现/表头单位兜底/前导零标识列/UTF-16/Unicode 科学计数/单位列/契约 file_map） | 任一项失败 → 退出码 1 |
 | `align_contract.py` | 按契约语义组装 result.json | 字段无法解析 → 记 `unresolved` |
 | `run_case.py` | 端到端 + 确定性对比 | 无表 → `status=failed` 且不产出假表 |
 | `contract_adapter.py` | 契约发现/归一化（被 align 复用） | 找不到契约 → 只写通用字段并注明 |
@@ -167,6 +171,8 @@ python "$SKILL_DIR/scripts/selftest.py"                                         
 | 单位不明 / 目标单位未声明 | 拒绝换算；清洗表保留数值、去后缀，原值与单位记 `unit_refused` + `change_log`（不静默改尺度） |
 | 文件损坏 / 权限不足 | 如实报错 + `status=partial`，说明读到哪一步、缺什么 |
 | 依赖缺失（pandas/yaml） | YAML 用内置解析器兜底；缺 pandas 读 xlsx 时如实报 `tool_missing` 并建议降级 CSV |
+| UTF-16 / 无 BOM UTF-16 / 乱码 | BOM 优先 + NUL 比例启发 + 解码质量评分；报告写实际编码、替换字符与 NUL 字节数 |
+| 前导零编号（`001`） | 标识列按文本保留原写法，不数值化、不进异常统计 |
 | 标题/说明行在表头前 | 识别跳过（原文入 manifest/snapshot），locator 仍用源文件物理行号 |
 | 全空行 | 跳过并登记行号，不计入 raw |
 | 多个表文件 / 多 sheet | 主表走完整流程；其余表分别清洗到 `tables/<表名>/`，在 `additional_tables` 列出，不静默忽略 |
@@ -183,7 +189,8 @@ python "$SKILL_DIR/scripts/selftest.py"                                         
 - [ ] `uncertainty` 非空当且仅当确有未决项
 - [ ] 工单条目逐项有状态，`unmapped` 已写进 `uncertainty`
 - [ ] 近似重复/主键冲突只标记未合并；日期歧义已保留原文并登记拒绝
-- [ ] `python /skills/weekly-skill/scripts/selftest.py`（或 `"$SKILL_DIR/scripts/selftest.py"`）13/13 通过
+- [ ] `python /skills/weekly-skill/scripts/selftest.py`（或 `"$SKILL_DIR/scripts/selftest.py"`）18/18 通过
+- [ ] 标识列前导零未丢；UTF-16 文件可读；单位列/科学计数写法有记录（若出现）
 - [ ] 提交包里没有任何二进制文件（pdf/docx/pptx/png…）
 
 ## 7. 最小调用示例（示意，非正式案例结果）

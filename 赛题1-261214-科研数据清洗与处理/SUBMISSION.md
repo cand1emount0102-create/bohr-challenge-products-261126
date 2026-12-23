@@ -45,6 +45,7 @@ python /skills/weekly-skill/scripts/run_case.py --input /input --work /app/work 
 | 表头前说明行/全空行跳过但仍用源文件**物理行号**做 locator；多表/多 sheet/SQLite 均支持 | 真实汇总表转写件常带标题行、空行、多页签或多表；换形态不崩且改动仍可回查 |
 | 字典/规则 YAML 无 PyYAML 时用内置解析器兜底；兼容 `fields` 逐字段写法 | 运行时依赖不确定，不能因为少了 yaml 包就把规则静默读空 |
 | 描述统计（仅观测值，不插补/不做总体推断）+ 确定性 SVG 缺失率概览 + `run_manifest.json`（脚本/输入哈希） | 下游可快速核对；复现证据可审计 |
+| 标识列保留前导零（`001` 不写成 1）；UTF-16/BOM 编码探测与解码审计；Unicode 科学计数 `1.2×10⁻³`、括号单位 `12.5 (mg/L)`、单位列（单测量列时） | 真实科研转写表常见的 ID/编码/写法边界不被“数值化”误伤 |
 | 异常只用"物理上下限 + IQR 远端点"**标记**，删/盖帽一律不做 | 偏态、零膨胀数据上"均值±3σ"会标出一片正常高值 |
 | 报告数字全部从**落盘表**重算，再与变更日志交叉核对 | 报告与表不一致是原型里点名的失败模式 |
 | 独立复核（`verify_cleaning.py`）+ 第二遍复跑逐字节比对 | "可复跑"不能自证，要换个视角再算一次 |
@@ -94,9 +95,10 @@ python /skills/weekly-skill/scripts/run_case.py --input /input --work /app/work 
 - 缺失 14 个单元格按四态登记（ND 6 / 录入缺失 8），**无一被插补**（自检 `no_imputation` 通过）；
 - 改动 12 个单元格、标记异常 32 条（只标记，未删未盖帽）；解析出 0 组近似重复、0 组主键冲突；
 - 一致性自检 6/6、独立复核 7/7、第二遍复跑逐字节一致；
-- 脚本自测 13/13（单位可逆、去重策略、gb18030、表头重复、空表、近似重复与主键冲突、
+- 脚本自测 18/18（单位可逆、去重策略、gb18030、表头重复、空表、近似重复与主键冲突、
   未知单位拒绝、日期归一/歧义拒绝、说明行与空行物理行号、无 PyYAML 兜底与字典 schema 归一、
-  同量纲双向换算、输入发现抗关键词误判、表头括号单位兜底）。
+  同量纲双向换算、输入发现抗关键词误判、表头括号单位兜底、前导零标识列、UTF-16、
+  Unicode 科学计数/括号单位、单位列、契约 file_map+fields）。
 
 ### 已知局限（如实写）
 
@@ -104,13 +106,13 @@ python /skills/weekly-skill/scripts/run_case.py --input /input --work /app/work 
 2. 完全重复行有 29 行，其中 25 行是源表自带、4 行是表尾追加副本；字典规则要求"完全相同的整行保留一条"，
    故一并去重，并在 `uncertainty` 与报告里写明数量与切换方式（`--duplicate-policy flag_only` 时保留全部 1034 行、重复只登记不删除）；
 3. 本案例没有跨单位单元格、近似重复/主键冲突或日期列，这些分支**未被本地案例数据触发**，
-   其正确性由 `selftest.py` 的夹具（13 项）与多表/SQLite 冒烟验证证明，不在正式案例上声明"已验证"；
+   其正确性由 `selftest.py` 的夹具（18 项）与多表/SQLite 冒烟验证证明，不在正式案例上声明"已验证"；
 4. 本地对照用的是复刻基线，不是平台基线；本地分只用于防退步与找缺陷，不代表平台分。
 
 ## 复现
 
 ```bash
-python "$SKILL_DIR/scripts/selftest.py"                      # 脚本自测 13 项
+python "$SKILL_DIR/scripts/selftest.py"                      # 脚本自测 18 项
 python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
 python "$SKILL_DIR/scripts/verify_cleaning.py" --out output --source /input/<表文件>
 ```

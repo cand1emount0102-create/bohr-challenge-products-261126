@@ -52,6 +52,10 @@
 - 数据字典写法：顶层 `units` / `physical_bounds`，或 `fields`/`columns` 内逐字段写
   `unit` / `range` / `min` / `max` / `role`；`primary_key` 可顶层声明或字段级标记。
 - 表形态：CSV/TSV/XLSX（多 sheet 自动选非空单元格最多的表）/记录型 JSON/SQLite（只读导出，NULL→空）。
+- 编码：BOM 优先（UTF-32/UTF-16/UTF-8-SIG）→ 无 BOM UTF-16（NUL 比例启发）→ 按解码质量评分
+  （NUL/替换符/C1 控制符）选最优；实际编码、BOM、替换字符与 NUL 字节数写入报告与 manifest。
+- 契约写法：`output_contract` 兼容直接映射、`fields`/`properties` 包装、`file_map`+`fields` 组合；
+  字段名按大小写/下划线语义槽（`cleaned_table`/`cleaned_dataset`/`transform_log` 等）落位。
 - 表头前若有标题/说明行（首行仅 1 个非空单元格、之后出现多列），自动跳过并把原文记入
   `manifest/snapshot`；全空行跳过并登记。数据行 locator 仍用**源文件物理行号**。
 

@@ -38,25 +38,91 @@ def sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def _text_quality(text: str) -> int:
+    """解码后文本的"可疑度"（越低越好）：NUL、替换符、C0/C1 控制符都会被扣分。"""
+    if not text:
+        return 0
+    nul = text.count("\x00")
+    rep = text.count("\ufffd")
+    ctrl = sum(1 for ch in text if (ord(ch) < 32 and ch not in "\t\r\n")
+               or 0x7F <= ord(ch) <= 0x9F)
+    return nul * 4 + rep * 6 + ctrl * 2
+
+
+def _decode_try(raw: bytes, enc: str):
+    try:
+        return raw.decode(enc), None
+    except UnicodeDecodeError as e:
+        return None, str(e)[:80]
+
+
 def probe_encoding(path: str) -> dict:
-    """逐编码试读，返回实际可用编码与替换字符数（乱码不是"猜一个能读的"就完事）。"""
+    """逐编码试读，返回实际编码、替换字符数与解码质量（乱码不是"猜一个能读的"就完事）。
+
+    顺序：BOM 优先（UTF-32/UTF-16/UTF-8-SIG）→ 无 BOM 的 UTF-16 启发（NUL 字节比例）→
+    候选编码按解码质量（NUL/替换符/控制符）打分选最优，并列按候选顺序。
+    """
     raw = open(path, "rb").read()
     tries = []
+    if not raw:
+        return {"encoding": "utf-8", "replacement_chars": 0, "quality": 0, "bom": False,
+                "tried": tries, "decoded_chars": 0}
+
+    bom = None
+    if raw.startswith(b"\xff\xfe\x00\x00") or raw.startswith(b"\x00\x00\xfe\xff"):
+        bom = "utf-32"
+    elif raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        bom = "utf-16"
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        bom = "utf-8-sig"
+    if bom:
+        text, err = _decode_try(raw, bom)
+        if text is not None:
+            q = _text_quality(text)
+            tries.append({"encoding": bom, "ok": True, "quality": q,
+                          "replacement_chars": text.count("\ufffd")})
+            return {"encoding": bom, "bom": True, "quality": q, "nul_bytes": raw.count(0),
+                    "replacement_chars": text.count("\ufffd"), "decoded_chars": len(text),
+                    "tried": tries}
+        tries.append({"encoding": bom, "ok": False, "error": err})
+
+    # 无 BOM 的 UTF-16：出现大量 NUL 字节且长度为偶数
+    if len(raw) >= 8 and len(raw) % 2 == 0 and raw.count(0) / len(raw) > 0.12:
+        for enc in ("utf-16-le", "utf-16-be"):
+            text, err = _decode_try(raw, enc)
+            if text is None:
+                tries.append({"encoding": enc, "ok": False, "error": err})
+                continue
+            q = _text_quality(text)
+            tries.append({"encoding": enc, "ok": True, "quality": q,
+                          "replacement_chars": text.count("\ufffd")})
+            if q <= 1:
+                return {"encoding": enc, "bom": False, "quality": q, "nul_bytes": raw.count(0),
+                        "replacement_chars": text.count("\ufffd"), "decoded_chars": len(text),
+                        "tried": tries}
+
+    best = None
     for enc in ENCODINGS:
-        try:
-            text = raw.decode(enc)
-        except UnicodeDecodeError as e:
-            tries.append({"encoding": enc, "ok": False, "error": str(e)[:80]})
+        text, err = _decode_try(raw, enc)
+        if text is None:
+            tries.append({"encoding": enc, "ok": False, "error": err})
             continue
-        bad = text.count("\ufffd")
-        tries.append({"encoding": enc, "ok": True, "replacement_chars": bad})
-        if bad == 0:
-            return {"encoding": enc, "replacement_chars": 0, "tried": tries}
-    for t in tries:
-        if t.get("ok"):
-            return {"encoding": t["encoding"], "replacement_chars": t["replacement_chars"],
-                    "tried": tries, "degraded": True}
-    return {"encoding": "latin-1", "replacement_chars": None, "tried": tries, "degraded": True}
+        q = _text_quality(text)
+        rep = text.count("\ufffd")
+        tries.append({"encoding": enc, "ok": True, "quality": q, "replacement_chars": rep})
+        if best is None or q < best[1]:
+            best = (enc, q, text, rep)
+            if q == 0:
+                break
+    if best is not None:
+        enc, q, text, rep = best
+        out = {"encoding": enc, "bom": False, "quality": q, "nul_bytes": raw.count(0),
+               "replacement_chars": rep, "decoded_chars": len(text), "tried": tries}
+        if rep > 0:
+            out["degraded"] = True
+        return out
+    return {"encoding": "latin-1", "replacement_chars": None, "quality": None,
+            "tried": tries, "degraded": True}
 
 
 def _guess_delim(sample: str, default: str = ",") -> str:
@@ -260,32 +326,110 @@ SCI_NUM = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)[eE][-+]?\d+$")
 THOUSANDS = re.compile(r"^[-+]?\d{1,3}(?:[,， ]\d{3})+(?:\.\d+)?$")
 DEC_COMMA = re.compile(r"^[-+]?\d+,\d+$")
 NUM_UNIT = re.compile(
-    r"^(?P<num>[-+]?(?:\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][-+]?\d+)?)\s*"
+    r"^(?P<num>[-+]?(?:\d{1,3}(?:[,，\u00a0 ]\d{3})+(?:[.,]\d+)?|"
+    r"\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][-+]?\d+)?)\s*"
     r"(?P<unit>[A-Za-zµμ°%‰][\w/·\-\^³²⁰¹⁻⁺. ]{0,20})$")
 
 
+_SUP_MAP = {"\u2070": "0", "\u00b9": "1", "\u00b2": "2", "\u00b3": "3", "\u2074": "4",
+            "\u2075": "5", "\u2076": "6", "\u2077": "7", "\u2078": "8", "\u2079": "9",
+            "\u207b": "-", "\u207a": "+"}
+
+
+def _sup_to_ascii(t: str) -> str:
+    return "".join(_SUP_MAP.get(ch, ch) for ch in t)
+
+
+# 1.2×10⁻³ / 1.2 x 10^-3 / 1.2·10^3 (+ 可选单位后缀)
+SCI_TIMES_RE = re.compile(
+    r"^\s*(?P<mant>[-+\u2212]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*"
+    r"(?:×|x|X|\*|·|\u22c5)\s*10\s*(?:\^\s*)?"
+    r"(?P<sign>[-+\u2212\u207b\u207a]?)\s*(?P<dig>[0-9\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)\s*"
+    r"(?P<unit>[A-Za-zµμ°%‰][\w/·\-\^³²⁰¹⁻⁺. ]{0,20})?\s*$")
+# 12.5 (mg/L) / 12.5 [mg/L]
+BRACKET_UNIT_RE = re.compile(
+    r"^\s*(?P<num>[-+\u2212]?(?:\d{1,3}(?:[,\s\u00a0]\d{3})+(?:[.,]\d+)?|"
+    r"\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][-+]?\d+)?)\s*"
+    r"[\(\[]\s*(?P<unit>[^\)\]]{1,24})\s*[\)\]]\s*$")
+
+
 def parse_number(raw: str):
-    """把单元格解析成 (Decimal|None, info)。info 记录单位后缀、千分位、科学计数、小数位。"""
+    """把单元格解析成 (Decimal|None, info)。info 记录单位后缀、千分位、科学计数、小数位。
+
+    支持：纯数字、千分位（逗号/空格/不换行空格）、小数逗号、e 科学计数、
+    Unicode 科学计数（1.2×10⁻³ / 1.2 x 10^-3）、带单位后缀（12.5 mg/L / 12.5 (mg/L)）。
+    """
     info = {"flags": [], "unit": None, "decimals": None}
     if raw is None:
         return None, info
-    s = unicodedata.normalize("NFKC", str(raw)).replace("\u2212", "-").strip()
+    rs = str(raw)
+    if rs.strip() == "":
+        return None, info
+
+    m_pow = re.match(r"^\s*10\s*\^?\s*([\u207b\u207a]?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)\s*$", rs)
+    if m_pow:
+        exp_txt = _sup_to_ascii(m_pow.group(1))
+        try:
+            dec = Decimal(10) ** int(exp_txt)
+        except (InvalidOperation, ValueError):
+            dec = None
+        if dec is not None:
+            info["flags"].append("scientific")
+            return dec, info
+
+    m = SCI_TIMES_RE.match(rs)
+    if m:
+        mant = m.group("mant").replace("\u2212", "-").replace("\u2013", "-").replace(",", ".")
+        if mant.startswith("."):
+            mant = "0" + mant
+        elif mant.startswith("-."):
+            mant = "-0" + mant[1:]
+        elif mant.startswith("+."):
+            mant = "+0" + mant[1:]
+        sign = _sup_to_ascii(m.group("sign") or "").replace("+", "") or "+"
+        digs = _sup_to_ascii(m.group("dig"))
+        unit = (m.group("unit") or "").strip() or None
+        info["flags"].extend(["scientific", "unicode_scientific"])
+        if unit:
+            info["unit"] = unit
+            info["flags"].append("unit_suffix")
+        try:
+            dec = Decimal(f"{mant}e{sign}{digs}")
+        except InvalidOperation:
+            return None, info
+        return dec, info
+
+    s = unicodedata.normalize("NFKC", rs).replace("\u2212", "-").replace("\u2013", "-").strip()
     if s == "":
         return None, info
 
     body, unit = s, None
-    if not (PLAIN_NUM.match(s) or SCI_NUM.match(s) or THOUSANDS.match(s) or DEC_COMMA.match(s)):
+    mbr = BRACKET_UNIT_RE.match(s)
+    if mbr:
+        body, unit = mbr.group("num").strip(), mbr.group("unit").strip()
+        info["flags"].append("bracket_unit")
+    elif not (PLAIN_NUM.match(s) or SCI_NUM.match(s) or THOUSANDS.match(s) or DEC_COMMA.match(s)):
         m = NUM_UNIT.match(s)
         if not m:
             return None, info
         body, unit = m.group("num"), m.group("unit")
+    if unit:
         info["unit"] = unit
         info["flags"].append("unit_suffix")
 
-    if THOUSANDS.match(body):
-        body = re.sub(r"[,， ]", "", body)
+    if re.match(r"^[-+]?\d{1,3}(?:[ \u00a0]\d{3})+(?:,\d+)?$", body):
+        bn = body.replace(" ", "").replace("\u00a0", "")
+        info["flags"].append("thousands_sep")
+        if "," in bn:
+            info["decimals"] = len(bn.rsplit(",", 1)[1])
+            info["flags"].append("decimal_comma")
+            bn = bn.replace(",", ".")
+        body = bn
+    elif THOUSANDS.match(body):
+        body = re.sub(r"[,，\s\u00a0]", "", body)
         info["flags"].append("thousands_sep")
     elif DEC_COMMA.match(body):
+        info["decimals"] = len(body.split(",", 1)[1])
         body = body.replace(",", ".")
         info["flags"].append("decimal_comma")
     if SCI_NUM.match(body):
@@ -295,7 +439,7 @@ def parse_number(raw: str):
         dec = Decimal(body)
     except InvalidOperation:
         return None, info
-    if "." in body and not SCI_NUM.match(body):
+    if "." in body and not SCI_NUM.match(body) and not DEC_COMMA.match(body):
         info["decimals"] = len(body.split(".", 1)[1])
     return dec, info
 
@@ -349,7 +493,7 @@ def classify_cell(raw: str, tokens: dict | None = None, numeric_field: bool = Tr
     if any(low == strip_text(t).casefold() for t in tk["blank"]):
         return "blank", None, {"flags": ["blank_token"], "unit": None, "decimals": None}
 
-    dec, info = parse_number(s)
+    dec, info = parse_number(raw)   # 传原串：Unicode 科学计数的上标不能被 NFKC 提前压平
     if dec is None:
         return "text", None, info
     if dec in (Decimal("-999"), Decimal("-9999")) and "sentinel_token" not in info["flags"]:
