@@ -1,13 +1,17 @@
 ---
 name: q9-academic-deck-edit
-description: 学术 PPT 生成与迭代编辑（Q9）v2。给定论文 PDF/TeX/文本与学术汇报模板，抽取主线与页级证据，按约束语言（中文/英文）生成学科无关的通用学术叙事，产出可编辑 .pptx、逐页讲稿、页级证据映射、可见图注、渲染预览、页级金标准（slide_gold）、图表插入策略（chart_policy）与运行日志（run_log）；并按受众/时长/页数约束做多轮内容编辑（压缩/扩写/换受众/换语言/图表插入/页序重排），保留版本记录、逐页 before/after diff、回退说明与回退快照，最终交付符合 output_contract 的 result.json。流水线任一步失败不中止，仍产出诚实降级结果。
+description: 学术 PPT 生成与迭代编辑（Q9）v3。给定论文 PDF/TeX/文本与学术汇报模板，先抽取逐篇证据库并由执行 Agent 以学术作者身份撰写完整讲述稿，再经原文逐字引用、数值、角色、篇幅校验后组装为可编辑 .pptx，产出逐页讲稿、证据映射、可见图注、真实渲染预览、页级金标准（slide_gold）、图表策略（chart_policy）与运行日志（run_log）；随后按受众/时长/页数评语做有快照、逐页 before/after diff 与回退记录的版本化编辑，包括按真实渲染修正标题/要点/图注折行，最终交付符合 output_contract 的 result.json。兼容既有 starting_deck 导入与上游失败时的诚实降级。
 ---
 
-# 学术 PPT 生成与编辑（Paper → Academic Deck → Edited v2）
+# 学术 PPT 生成与编辑（Paper → Authored Deck → Edited v3）
 
 > 目标：交付一份**主线成立、数字与图表引用可回溯、模板可继承、可编辑可放映**的学术汇报，
 > 并且**能说清每一版改了什么、为什么改、怎么回退**。
 > 不是把摘要切块贴上页面，也不是只出一版不记录改动的"一次性 deck"。
+>
+> **v3 的质量分水岭**：上游规则脚本只负责抽取与校验，不再直接决定幻灯片成稿文案。
+> 执行 Agent 必须阅读 `authoring_brief.md/json` 后自己写出连贯、可朗读、结论先行的讲述稿；
+> 自动摘句只保留为 `--legacy-auto` 兼容路径。
 
 ## 0. 这个 Skill 什么时候用 / 不用
 
@@ -34,6 +38,9 @@ description: 学术 PPT 生成与迭代编辑（Q9）v2。给定论文 PDF/TeX/�
    确定性工作（抽文、对图号、建 deck、渲染、自检、写版本记录）交给脚本，模型只做必须的判断与改写。
 5. 先定位 Skill 目录：`SKILL_DIR` = 包含本 `SKILL.md` 的目录（平台通常 `/skills/weekly-skill`；
    找不到时 `ls /skills/*/SKILL.md` 或按安装说明）。下文的 `python scripts/...` 均指 `$SKILL_DIR/scripts/...`。
+6. v3 有两道内容门：`prepare` 后没有模型主笔文件会返回 `AUTHORING_REQUIRED`；
+   `finish/auto` 遇到未通过 `authored_validation.json` 的稿会返回 `AUTHORING_VALIDATION_FAILED`，不会把坏稿做成 PPT。
+   这不是崩溃，按输出中的 `instruction` 完成主笔/修正后复跑同一命令即可。
 
 ## 2. 硬规则（违反即扣分；编号供自查引用）
 
@@ -75,8 +82,14 @@ description: 学术 PPT 生成与迭代编辑（Q9）v2。给定论文 PDF/TeX/�
 
 ## 3. 标准流程（Step 0 → Step 9）
 
-> 最省事路径：先 `run_pipeline.py` 跑通全链路（自动 v1 初稿 → 自动编辑 v2 → 构建/渲染/自检/交付），
-> 再打开 `work/deck_spec.json` 与 `work/edit_plan.json` 审阅改写、按需重跑。
+> **v3 主路径（无 starting_deck）**：① 同一命令跑 `--phase prepare`（或直接 `auto`，会停在作者门）
+> → ② 读 `work/authoring_brief.md` 与 `authoring_brief.json`，亲自写 `work/authored_deck.json`
+> → ③ `content_studio.py validate --work <work>` 清掉 hard errors
+> → ④ 同一命令跑 `--phase finish`：作者稿校验并组装为 v1 → 编辑计划生成 v2 → 构建/真实渲染/自检/交付
+> → ⑤ 打开**渲染后的逐页 PNG**目检折行/孤字，把能改善阅读的标题、要点、图注改动写进
+> `work/edit_plan.json`（`rewrite`/`set_caption`），再跑 `--phase finish`；不要直接手改成稿后绕过版本记录。
+>
+> 有 `starting_deck` 时仍走 `import_deck.py` → `edit_deck.py`，在既有 deck 上做版本化编辑；`draft_spec.py` 仅作旧路径/兼容后备。
 
 ### Step 0 定位输入（先看再动）
 ```bash
@@ -112,24 +125,32 @@ python "$SKILL_DIR/scripts/extract_figures.py" --work /app/work
 优先 `pdfimages` 按 PDF 页序 + 题注顺序对齐编号（产出 `work/figures/figNN_*.png` 与 `figures_map.json`）；
 不可用时才按 `figures_dir` 文件名模糊匹配并在 `method` 标明。**禁止按文件名假设 Fig 编号**。
 
-### Step 4 起草 v1 初稿或导入既有 deck（`draft_spec.py` / `import_deck.py`）
+### Step 4 模型主笔 v1 初稿，或导入既有 deck（`content_studio.py` / `import_deck.py`）
 ```bash
-# 无 starting_deck：起草 v1 初稿（结构/数值/定位/讲稿草稿都在）
-python "$SKILL_DIR/scripts/draft_spec.py" --work /app/work
-# 有 starting_deck（就地编辑场景）：解析已有 deck 为 spec（保留原母版/版式/图片/引用）
+# ① 无 starting_deck：抽取 + 生成逐篇证据 brief 后停下（这不是失败）
+python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output --phase prepare
+# ② 读 authoring_brief.md/json，写 authored_deck.json 后本地校验（可反复）
+python "$SKILL_DIR/scripts/content_studio.py" validate --work /app/work
+# ③ 校验通过后组装、编辑、构建、渲染、自检、交付（完整 v3 工作法见 references/authoring_quality.md）
+python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output --phase finish
+# 有 starting_deck（就地编辑场景）：解析已有 deck 为 spec（保留母版/版式/图片/引用），不走模型主笔门
 python "$SKILL_DIR/scripts/import_deck.py" --work /app/work
 ```
-然后**必须打开 `/app/work/deck_spec.json` 审阅改写**：
-- **语言**：按 `constraints.language` 把要点改写成听众能懂的中文短句，保留英文术语/单位/化合物名；每条 ≤ 约 45 中文字（90 混合字符）。
-- **不得改动**：数字、单位、`Fig. N` / `Table N` / `Section` / `p.N`；可删句，但关键数值不得消失（`check_deck.py` 核对）。
-- **主线要素**齐全：封面 / 背景缺口 / 研究问题与思路 / 方法 / 结果（结构/性能/机理）/ 局限 / 结论。
-- **`claim`** 写成一句主张；**`evidence`** 给 `图/表, Section, p.N`；**`role`** 用词见 `references/narrative_arc.md`。
-- **notes** 按角色提示改写为具体讲法（过渡 + 强调点 + 可能追问），避免复述页面。
-- **图片**：`figures[].path` 用 `work/figures/` 下真实文件；示意图注明"示意图，非实验数据"。
-- 页数超限：优先合并/删减支撑页（备查页 → 示意图页 → 合并相邻结果页），保主线页；不要缩小字号硬塞。
-- **语言与通用性**：`language` 以 `en` 开头时，标题/要点/讲稿/图注前缀全部用英文（`slide_patterns.json` 的 `*_en`），
-  中文时用中文并保留英文术语；`draft_spec.py` 的 `attach_uncited_refs()` 会把**未被任何页引用**的 Fig/Table
-  以"另见/See also"挂到方法或背景页（并记 warning），避免"论文章节/图未覆盖"。
+**主笔稿不是改写自动摘句，也不是可选润色。** `authored_deck.json` 顶层为
+`{"schema":"q9-authored-deck/v1","slides":[...]}`；每页按 brief 的 `allowed_roles` 选择角色并给
+`title/claim/bullets/notes/evidence/source_quotes`，有图页在 `figures` 写 `{ref,caption}`。
+- **先读懂再写**：从 `authoring_brief.json.evidence.sentence_bank` 的带页码原句、图表事实与高优先级数字提炼主线；
+  `source_quotes` 每页 1–3 条**逐字完整原文**，这是可见解释的溯源，不是直接搬到屏幕的文案。
+- **中文/英文都要自然**：目标语言为中文时写听众能懂的中文短句、保留术语/单位；英文时全英文。
+  标题应是本页结论，背景用痛点/问题，结果用"发现是什么→证据多强→所以呢"，不机械照抄论文小标题。
+- **约束**：一般 9–12 页且不超过 `slide_limit`；除封面外每页 1–4 条；标题/要点必须自包含，无省略号、无被截断半句；
+  数值必须能在论文原文核对，不得换算/四舍五入/补造；`claim` 是一句核心结论；`notes` 写 2–4 句口头讲稿，
+  解释意义、过渡与可能追问，不复述页面；有图要目标语言简洁图注，示意图显式标注示意/非实验数据。
+- **写透再收敛**：v1 可先写清关键数值与机制，再在 `edit_plan.json` 做 v2 的结论先行标题、去孤行、压缩与收图注；
+  不要在初稿就堆满所有数字，也不能编辑后丢失已上屏的关键数值/引用（`edit_invariants` 会核对）。
+- **验证**：`content_studio.py validate` 的 hard error 必须清零（schema、角色、页数/条数/长度、原文引用、数字、真实图号、
+  示意图标注、笔记质量等）；warnings 需结合真实渲染判断，不以"能通过校验"替代可读性。
+- **手工处理少量例外**：确有上游识别错误时修正输入/spec 并在 `uncertainty` 记理由；不要修改评测器或写死当前论文。
 
 ### Step 5 编辑与版本化（`edit_deck.py`）—— Q9 核心步骤
 ```bash
@@ -144,8 +165,11 @@ python "$SKILL_DIR/scripts/edit_deck.py" --work /app/work --rollback v1 --reason
 `work/edit_log.json`（逐页 before/after/change/reason）、`work/version_history.json`（what/why/rollback）、
 `work/edit_summary.json`（页数变化、`invariants`：数值/图表引用编辑前后比对）。
 - **编辑计划格式**（`work/edit_plan.json`，见 `assets/edit_playbook.json` 与 `references/edit_ops.md`）：
-  `{"ops": [{"op": "rewrite|compress|drop_slide|merge_figure|add_figure|replace_bullets|set_title", ...}]}`
+  `{"ops": [{"op": "rewrite|compress|drop_slide|merge_figure|add_figure|replace_bullets|set_title|set_caption", ...}]}`
   每条 `op` 必须带 `reason`；`rewrite` 的 `bullets` 不得改数字/引用/定位。
+- `rewrite` 可同时改 `title/claim/subtitle/bullets/notes/evidence`；`set_caption` 只改指定图的可见图注。
+  v3 实际渲染后常见的有效修订：标题缩到一行、要点改为"证据块"每块一义、去掉短于约 4 字的孤行、
+  图注缩到一行或两行均衡；保留图号、比较对象、关键条件与已有关键数值。
 - **铁律**：编辑后 `edit_summary.invariants.decimal_or_percent_lost` 与 `refs_lost` 必须为空；
   有数值/引用丢失时不提交，补回再跑（`check_deck.py` 的 `edit_invariants` 为 critical）。
 
@@ -219,6 +243,7 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 | `analyze_paper.py` | 抽章节/题注/数值/语义句 | 标题/章节识别差 → 在 spec 手改并在 uncertainty 记明 |
 | `extract_figures.py` | 按页序题注对齐抽图 | 缺图/矢量图/扫描件 → 保留文字引用，不伪造图片 |
 | `draft_spec.py` | 生成 v1 spec 草稿 | 页数超限自动裁剪并记 warning；数值缺失进备查页 |
+| `content_studio.py` | v3 内容工作台：`prepare` 生成证据 brief；`validate` 校验 `authored_deck.json`；`assemble` 组装 v1 spec | hard error → 按 `authored_validation.json` 修正主笔稿；不得绕过校验冒充成功 |
 | `import_deck.py` | 解析既有 starting_deck 为 spec | 无 starting_deck 则跳过；解析失败回退 draft 并记 warning |
 | `edit_deck.py` | 编辑/版本快照/逐页 diff/回退 | 数值或引用丢失 → `invariants` 标出，补回后重跑；`--rollback vN` 恢复 |
 | `build_deck.py` | 模板上生成 pptx + notes | 版式名不存在 → 回退 `Title and Content` 并记 warning；正文溢出 → 降字号到下限并告警 |
@@ -249,6 +274,7 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 ## 6. 自查清单（交付前逐条打勾）
 
 - [ ] `result.json` 含 `case_id` 且覆盖 `case.json.output_contract` 全部字段（看 `_contract_report.json`）
+- [ ] v3 主路径已阅读 `authoring_brief.md/json`，`authored_validation.json.ok=true` 且 visible copy 是作者组织的完整短句，不是自动摘句/省略号残片
 - [ ] `status` 诚实：有降级/缺口写 `partial`；`uncertainty` 逐条写明
 - [ ] `deck.pptx` 可在 PowerPoint/LibreOffice 打开、逐页可编辑；模板页脚/版式/主题字体/主题色/尺寸继承
 - [ ] 页数 ≤ 上限且 ≥ 8；主线要素齐全；每页一个 claim；`slide_plan` 每页有叙事角色（role/plan_role）
@@ -261,6 +287,7 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 - [ ] `preview.pdf` 页数与 deck 一致；`render_log` 记录真实后端
 - [ ] `slide_gold.json` 逐页有 claim/must_numbers/must_refs/verified；`chart_policy.json` 标注每图/表"原图引用/可重绘"；`run_log.json` 列齐各步骤 rc
 - [ ] 图片页有可见图注（`Fig. N 短题注`）；`slide_plan` 逐页有 `time_sec` 且总时长 ≈ `duration_minutes*60`
+- [ ] 已打开真实渲染的全部页面 PNG，检查标题是否孤字换行、正文单位/化学式/括号是否被拆开、图注是否孤行；修订经 `edit_plan` 可追溯
 - [ ] 语言一致（无中英混排）、学科无关（无写死某学科关键词）、`min_body_pt` 与 `max_title_chars` 未突破
 - [ ] `usage_notes.md`/`reproduce.py`/脚本资源已随 `/app/output` 打包
 
@@ -273,14 +300,16 @@ rendered_previews, version_history, render_log, template_used, verification}`，
 ```bash
 export SKILL_DIR=/skills/weekly-skill
 python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output
-# → /app/work/deck_spec.json（审阅改写要点/notes）→ 写 /app/work/edit_plan.json → 再跑同一命令 → /app/output/result.json
+# → 首次停在 AUTHORING_REQUIRED；读 /app/work/authoring_brief.md → 写 /app/work/authored_deck.json
+# → content_studio.py validate → 同一命令加 --phase finish → 目检 PNG → 写 /app/work/edit_plan.json → 再 --phase finish
 ```
 编辑计划示意（`work/edit_plan.json`，每条带 reason）：
 ```json
 {"ops": [
   {"op": "rewrite", "slide": 2, "reason": "20 分钟组会，背景压到 3 条并加一句听众过渡",
    "title": "CO2 光还原为何难：活性位与选择性不可兼得", "bullets": ["…"], "notes": "…"},
-  {"op": "compress", "slide": 3, "max_bullets": 4, "reason": "方法页压到 4 条，保留全部数值与单位"}
+  {"op": "compress", "slide": 3, "max_bullets": 4, "reason": "方法页压到 4 条，保留全部数值与单位"},
+  {"op": "set_caption", "role": "results_performance", "caption": "四种催化剂的 CH₄/CO 产率与选择性；AM 1.5G，4 h。", "reason": "原图注折出孤行，以完整条件句收成一行"}
 ]}
 ```
 示意输出（**示例，不是正式案例得分**）：
@@ -314,11 +343,12 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 | 叙事角色没标明/被扣 | `assets/slide_roles.json` 的 `plan_role` + `slide_patterns.json` 词表 | 改映射后重跑 finalize 即更新 `slide_plan.role` |
 | 版本记录/逐页 diff 被扣 | `edit_plan.json` 增加真实编辑 ops（每条带 `reason`）；`edit_rules.min_*` | 每条 op 自动生 before/after/change 与快照 |
 | 要换受众/换语言/改写 | `edit_plan.json` 的 `rewrite`/`replace_bullets`/`set_title` | 不得改数字/单位/引用/定位，`invariants` 会核对 |
+| 初稿像论文摘句/读起来不连贯 | `work/authored_deck.json` 的 title/claim/bullets/notes/source_quotes，重跑 `content_studio.py validate` 与 `--phase finish` | v3 主路径；先写清叙事逻辑再追求信息密度，不靠旧 `draft_spec` 自动成稿 |
 | 要补/换图 | `edit_plan.json` 的 `add_figure`（ref/path/caption/type）或 spec `figures` | 只用 PDF 真实图号对应的图 |
 | 字太小/溢出 | `deck_config.body_pt_candidates`、`build_deck.py` 的 `fit_body` | 不低于 `min_body_pt`；优先删字/拆页 |
 | 模板继承被扣 | 检查 `slide_patterns.json.roles` 的 layout 是否在模板 `available_layouts` 中 | 不改模板 theme/master |
 | 备注像复述 | spec `notes` 或 `edit_plan.rewrite.notes`；阈值 `notes_jaccard_max` | 参照 `references/narrative_arc.md` |
-| 某类页缺要素 | `draft_spec.py` 对应 role 分支 + `slide_patterns.json` 默认标题 | 重跑 `--redraft` 后合并改写 |
+| 某类页缺要素 | v3 先改 `work/authored_deck.json` 的对应角色与 title/claim/bullets/notes；模板默认标题词表仅作参考 | 重新 `validate` 后 `finish`；旧 `draft_spec.py` 分支仅 `--legacy-auto` 或 starting_deck 回退路径 |
 | 数值/图号被质疑 | `analyze_paper.py` 题注/数值正则，或直接改 spec `evidence` | 以 PDF 原文为准，不迎合错误判据 |
 
 **决策依据记录（强制）**：每次修改写进 `report/阶段报告-Q9.md` 的"决策记录"表
@@ -328,6 +358,7 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/
 ## 9. 参考文件
 
 - `references/usage.md`：完整使用说明（适用/依赖/输入输出/复跑/最小示例/边界/维护）
+- `references/authoring_quality.md`：v3 作者主笔质量门、`authored_deck.json` 契约、证据 brief 读法、渲染驱动的文案收敛清单
 - `references/deck_spec_schema.md`：deck_spec 字段与改写规则
 - `references/narrative_arc.md`：主线要素、页序模板、角色提示与讲稿写法
 - `references/evidence_rules.md`：证据定位、图表编号、数值/单位、示意图规则

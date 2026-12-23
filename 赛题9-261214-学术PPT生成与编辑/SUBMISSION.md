@@ -1,57 +1,42 @@
-# 好任务
+# Q9｜学术 PPT 生成与编辑 v3：先理解证据，再成为作者
 
-- **面向什么**：Q9「学术 PPT 生成与编辑」——从论文正文/结果段落/提纲出发，先做**内容取舍与页序规划**（每页一个主张、明确叙事角色），再支持**多轮内容编辑**（压缩/扩写/换受众/换语言/图表插入/页序调整），要求**版本可比对**（改了什么、为什么、如何回退）、**模板约束继承**与**真实导出渲染**。
-- **典型输入**：论文 PDF（或 TeX/文本）＋（可选）学术模板 `.pptx` ＋（可选）既有 `starting_deck.pptx` ＋约束（`audience` / `duration_minutes` / `slide_limit` / `language` / `min_body_pt` / `footer_text` / `required_elements`）＋`case.json` 的 `output_contract`。
-- **期望产出**：可编辑 `deck.pptx`、逐页 `slide_plan`（含叙事角色与 `time_sec`）、`evidence_map`、`speaker_notes`、真实 `rendered_previews`、`render_log`、`template_used`、`verification`（含 `per_slide` 逐页核对），以及 Q9 专有的 `version_history`（每版 what/why/rollback）、`edit_log`（逐页 before/after/change/reason）、`edit_summary`（编辑不变量）、`slide_gold`（页级金标准）、`chart_policy`（图表插入策略）、`run_log`（流水线步骤日志）；`result.json` 字段由运行时 `output_contract` 动态对齐。
-- **明确不处理**：论文精读结论生成、科研插图的重新绘制与美化、论文写作润色；也不改模板母版/主题再设计。
-- **为什么值得做**：通用 Agent 做"论文转 PPT + 改稿"常见失败——只出一版不记改动、说不清"改了什么/为什么/怎么回退"；结构搬运而非叙事重写；图表编号与论文题注错位；示意图被当实验数据；编辑时把关键数值/引用弄丢；备注复述页面；模板页脚/配色被覆盖；导出字体崩版或无法打开；换到英文/非化学论文就中英混排或误报关键检查。本作品把"契约读取 → 论文证据抽取 → 图表编号对齐 → 页级证据绑定 → 模板占位符生成 → 版本化编辑（v1→v2，快照/逐页 diff/回退）→ 真实渲染 → 26 项自检 → 动态契约交付"做成可复跑的确定性链路，**并对中/英与任意学科、缺失模板、缺 Office 渲染等隐藏差异做了通用化与降级防护**。
+## 好任务：论文不是素材桶，学术汇报需要一条可追溯的论证
 
-# 好作品
+科研人员需要把一篇论文变成一版能讲、能改、能复核的学术演示稿。难点不是把句子放进文本框，而是判断每页承担什么论证角色、哪些结果值得单独成页、哪些原图不能重绘、图表编号和关键数字怎样不被改错，以及修改后如何说清 before/after 并回退。
 
-- **入口与分工**
-  - `SKILL.md`：H1–H15 硬规则（契约先行/一页一主张/数值不改写/图表不张冠李戴/示意不冒充数据/页页可回溯/备注不复述/模板不覆盖/诚实状态/交付即证据/版本可回退/可复跑不编造/**语言与学科无关**/**页级核对与时间分配**/**渲染跨平台**）、Step 0–9 流程、脚本失败处置表、异常处理表、自查清单、最小示例，以及**按评语快速迭代映射**。
-  - `scripts/inspect_inputs.py`：读 `case.json` 的 `output_contract`/约束（兼容 paper/pdf/manuscript、template/template_pptx、starting_deck/existing_deck 等多套键名与自动扫描），抽模板事实、论文逐页文本与 `starting_deck`；**无可用模板时调用 `mini_template.py` 合成默认 16:9 模板兜底并如实记录降级**。
-  - `scripts/analyze_paper.py`：抽章节树与角色、图/表题注（页码、是否 schematic）、逐句语料、数值事实（含表格数值）、高优先级数值、研究问题/局限/结论句。
-  - `scripts/extract_figures.py`：用 `pdfimages` 按 PDF 页序 + 题注顺序对齐图号（不按素材文件名猜），失败才退化模糊匹配并标 `method`。
-  - `scripts/draft_spec.py`：按主线要素起草 v1 `deck_spec.json`；**按 `constraints.language` 生成中/英文案**（`slide_patterns` 的 `*_en` 字段、标题/讲稿/图注前缀、结果角色归类均为通用双语句表，不写死某学科关键词）；未引用章节/图表以"另见/See also"挂到方法或背景页；关键数值优先上屏（阈值 0.85、引用覆盖 0.70 可调）。
-  - `scripts/import_deck.py`：就地编辑模式——把既有 `starting_deck` 解析为 spec。
-  - `scripts/edit_deck.py`（Q9 核心）：版本化编辑引擎：`merge_figure`（示意图页并入方法页，保留图号绑定与示意限定词）、`drop_slide`（删备查页前把独有数据以原句并入结论页）、`compress`（保留数值/单位）、`rewrite`/`replace_bullets`/`set_title`（受众/语言改写，文案随语言切换）、`add_figure`；产出 `versions/v1|v2/deck_spec.json`、`edit_log.json`、`version_history.json`、`edit_summary.json`（`invariants`）；`--rollback vN` 回退。
-  - `scripts/build_deck.py`：纯标准库 OOXML 在模板包上生成可编辑 pptx：保留母版/主题/尺寸，移除样例页，占位符标题/正文，图片等比嵌入右侧版位并加**可见图注**（`图注 | Fig. N 短题注` / `Caption | …`，截断在词边界），真实 notesSlide（含独立 notes theme），16–20pt 正文 / 26–30pt 标题自适应；**东亚字体跨平台探测**（模板 ea → Windows Microsoft YaHei 或 Linux/macOS `fc-list` 选 Noto/WenQuanYi 等）。
-  - `scripts/mini_template.py`：无模板时合成最小 16:9 模板（`Title Slide` + `Title and Content`，1 张样例页），避免"无模板即无交付"。
-  - `scripts/render_preview.py`：LibreOffice → PowerPoint COM → 内置兜底 PDF；导出 `preview.pdf` 与逐页 PNG，如实记录 `render_log`（backend/tool/files/fonts_used/耗时/降级）。
-  - `scripts/check_deck.py`：26 项自检——模板继承、占位符标题、字号、越界、备注齐全与 Jaccard 分离、**主线要素（按结构角色 + 通用双语关键词判定，不绑定学科）**、关键数值覆盖（阈值可调）、可疑数值、图表引用真实、证据映射逐页有效、证据与页面引文对齐、示意图标注、图片嵌入、预览页数，以及 Q9 专有的**叙事角色覆盖（按语言选 `plan_role/plan_role_en`）**、**版本记录**、**逐页 diff**、**编辑不变量**、**真实嵌图与图源绑定（按 `n_fig_files` 取期望，不误杀）**；并输出 `verification.per_slide` 逐页审计与 `critical_failed`。
-  - `scripts/finalize_result.py`：用 `contract_adapter.py` 动态对齐 `output_contract`；输出 `version_history`/`edit_log`/`slide_diff`/`edit_summary`、`slide_plan`（叙事角色 + `time_sec` 时间分配 + `page_diff`）、`slide_gold.json`、`chart_policy.json`、`run_log.json`、`usage_notes.md`、`reproduce.py`，并打包 `scripts/`、`assets/`、`versions/`。
-  - `scripts/run_pipeline.py`：9 步一键流水线（**鲁棒版**）：任一步失败不中止，记录 rc/耗时/日志到 `work/pipeline_log.json`（→ `run_log.json`）；spec 不可用时 `fallback_spec` 生成 8 页诚实占位骨架；**最后总是执行 finalize**，缺 deck/verification 时写 `critical_failed` 并标 `status=partial`。
-  - `references/` 7 份（usage / deck_spec_schema / narrative_arc / evidence_rules / edit_ops / failure_modes / rubric_alignment）；`assets/` 可调阈值（`deck_config.json`，含 `key_number_coverage_min`/`refs_coverage_min`/`show_figure_caption`/`caption_pt`/`ea_fallbacks_cross_platform`）、角色映射（`slide_roles.json` 中英 `plan_role`/`plan_role_en`）、文案与词表（`slide_patterns.json` 中英 `default_title*/notes*_en`）、编辑说明与示例。
-- **主流程**：`inspect_inputs → analyze_paper → extract_figures → draft_spec（或 import_deck）→ [Agent 审阅改写 v1 spec] → edit_deck（按 edit_plan.json 或 --auto 编辑为 v2，留版本记录/逐页 diff/回退说明）→ build_deck → render_preview → check_deck → finalize_result`。
-- **判断规则**
-  - 一页一主张；主线要素落到页（封面/背景与问题/方法/结果主题页/局限/结论）；`slide_plan.role` 写叙事角色（随语言）。
-  - 数值与图表编号只信论文原文；图号以 PDF 题注页序为准；示意图必须写"示意/非实验数据"；图表插入策略写进 `chart_policy.json`（示意图/数据图原图引用，表格数值可作重绘数据源）。
-  - 编辑必须可追溯：每次改动有 `before/after/change/reason`，每版有 `what/why/rollback`，快照可 `--rollback`；编辑前后数值与引用不丢失（`invariants`）。
-  - 模板只继承不覆盖（缺失时合成兜底并标 `partial`）；备注写"怎么讲"且不复述页面；渲染与自检如实记录，降级写 `partial`。
-- **怎么复用**：换论文/模板/受众只需改输入；语言/受众/删并页等编辑写在 `work/edit_plan.json`；阈值在 `assets/deck_config.json`；角色名/文案在 `slide_roles.json` 与 `slide_patterns.json`；脚本只用 Python 标准库。
-- **边界**：不生成论文精读结论、不重绘插图；草稿语言改写依赖 Agent；无 Office/LibreOffice 时预览降级为内置轻量 PDF（`render_log.status=partial`）；无模板时使用合成默认模板（`template_used.synthetic=true`、`status=partial`）；视觉美观与动画不在范围。
+Q9 的固定案例同时约束论文、模板、受众、时长、页数与输出契约。作品不能只对示例论文有效，也不能用预制答案代替运行时生成；它必须由加载 Skill 的 Agent 实际完成从输入到结果的流程。
 
-# 好效果
+## 好作品：v3 是一条“规则脚本负责证据与约束，模型负责讲述”的工作流
 
-- **验证环境**：Windows，Python 3.13（脚本只用标准库）；`pdftotext`/`pdfimages`/`pdftoppm` 与 PowerPoint COM 可用（真实渲染导出 PDF/PNG）；本地测评器 `evaluators/run_eval.py Q9`（40/25/15/10/10+5 口径）。
-- **本地复刻案例（非平台正式案例）**：`cases/case_Q9.json` — 合成论文（7 页、6 图 2 表）＋模板（16:9、母版页脚、3 张样例页）＋约束（14 页上限、20 分钟、zh-CN、正文 ≥16pt）＋9 字段契约；本地分只用于防退步、找缺口、做 A/B，不预测平台分。
-- **配对对照（同输入、同模板）**：无 Skill 基线（`runs/q9_baseline`，段落直贴 6 页、无角色/讲稿/图表/版本记录/预览）**14.81/105**；本 Skill 主案例 **实际效果 40.0/40、使用增益 25.0/25、创新 15.0/15、可靠 10.0/10、生态 10.0/10，合计 100.0/105（Δ +85.19）**；缺的 5 分是本地评测器要求在运行产物目录出现 `GITHUB_URL.txt`——本作品不在运行产物伪造提交包文件。
-- **v2 通用化回归（本地，均 26/26 自检、9/9 契约字段齐全）**
-  - 主案例（zh-CN）：`status=success`，10 页 deck、PowerPoint COM 渲染 10 页 PDF+10 PNG，100.0/105。
-  - 英文案例（`language=en`）：全部英文文案、无中英混排（`slide_plan` 无 CJK 字符）、26/26、`status=success`。
-  - 页数收紧（`slide_limit=8`）：自动压到 8 页，数值/引用不丢，26/26、`status=success`。
-  - 既有 deck 导入（`starting_deck` 给定）：走 `import_deck` 路径，26/26、`status=success`。
-  - 无模板（仅论文 PDF）：合成默认 16:9 模板兜底，仍产出 10 页 deck 与 10 页预览，`template_used.synthetic=true`、`status=partial`（如实降级）。
-  - 无论文（仅模板）：`fallback_spec` 产出 3 页诚实骨架，`status=partial`；流水线 9 步全部记账（失败步骤写 `failed_steps`，仍执行 finalize）。
-- **具体可核对的观察**
-  - 论文 PDF 实际题注：Fig. 1=EXAFS/XPS、Fig. 2=schematic、Fig. 3=光学、Fig. 4=性能、Fig. 5=机理、Fig. 6=稳定性；`extract_figures.py` 用 `pdfimages` 页序对齐得到同样编号（6/6），页面引用与可见图注一致；示意图页标注"示意"限定词。
-  - `deck.pptx` 10 页（v1 12 页 → 编辑后 10 页），`preview.pdf` 10 页与幻灯片一致；备注 10/10 写入 notesSlide；图片页右下有可见图注（`图注 | Fig. N 短题注`）。
-  - `result.json` 9 个契约字段全齐、`_contract_report.json` 无 defaulted/missing；`slide_plan` 每页含叙事角色、`time_sec`（合计 ≈ 1200 秒）与 `page_diff`；`version_history` v1/v2 各含 what/why/rollback；`edit_log` 4 条逐页 diff 带 reason；`invariants` 无丢失数值/引用；真实嵌图 6 张且图源绑定。
-  - 新增证据文件：`slide_gold.json`（10 页逐页 claim / must_numbers / must_refs / source_locator / figures_embedded / verified）、`chart_policy.json`（8 个图表项：示意图与数据图 `reference_original_only`，`Table 1` `redrawable_from_table`）、`run_log.json`（9 步 rc/耗时/日志）、`verification.per_slide`（10 页逐项核对）。
-- **平台检验记录（如实）**：v1 提交平台 attempt 172192 得 **69.33/100（partial，通用评语）**，与本地 100/105 存在明显落差 → 判定 v1 过拟合本地化学论文/Windows Office/固定阈值，v2 按上述 8 项做了通用化与鲁棒性加固；v2 平台分待出分后补记。
-- **已知失败/限制（如实）**
-  - 本地案例是合成复刻，非平台正式案例；平台隐藏案例的论文/模板/受众可能不同，换模板后需重核版式名与版位阈值（脚本已做版式名归一化与占位符语义回退）。
-  - 本地基线是模拟的朴素一次性产物，非平台真实无-Skill 基线；本地无"讲得好不好/美观度"评价。
-  - 本地评测不把 GitHub 5 分计入运行产物（提交包根目录的 `GITHUB_URL.txt` 需先上传仓库后由 `工具/make_github_url.py Q9` 生成）。
-  - 无模板时合成的默认模板仅含两种版式、无原模板页脚；无 LibreOffice/Office 时渲染为内置轻量 PDF（不含中文与图片，仅保证可打开与页数），两种降级均会写 `status=partial`。
+**入口。** `SKILL.md` + `scripts/` + `assets/` + `references/` 构成纯文本 Skill。脚本只依赖 Python 与仓库自带模块；论文抽取优先使用本机 `pdftotext`/PyMuPDF，模板继承与渲染按运行时能力探测。没有 PowerPoint/LibreOffice 时不会假装成功，而是记录降级并标 partial。不得提交预制 pptx/pdf/png 或固定案例答案。
+
+**主路径。**
+
+1. **读契约、读论文**：`inspect_inputs.py` 读取 `case.json` 的 `output_contract`、约束和真实输入；`analyze_paper.py` 与 `extract_figures.py` 抽取逐页原文、数值事实、图表题注与真实图号，生成证据库。
+2. **让执行 Agent 主笔**：`run_pipeline.py --phase prepare` 产出 `authoring_brief.md/json`，其中包含证据句库、角色候选、图注与高优先级数字。没有模型撰写的 `authored_deck.json` 时停在作者门，不静默退回自动摘句。作者须写出连贯标题、1–4 条要点、页级证据定位、逐字原文 `source_quotes`、口头讲稿和可见图注。
+3. **先校验再做成稿**：`content_studio.py validate` 检查角色、条数/篇幅、占位符、原文逐字溯源、数字可核对、图号真实、示意图声明、笔记复述等；不合规的稿不进入构建。通过后由 `assemble` 生成真正可编辑的 v1，再由 `edit_deck.py` 记录逐页 diff、构造带快照/原因/回退的 v2。
+4. **构建、真实渲染、再目检**：`build_deck.py` 继承模板版式与占位符，真实嵌入论文图片并写可见图注和备注。`render_preview.py` 的 PowerPoint/LibreOffice 后端实际导出 PDF/PNG；作者再打开图片收敛标题孤行、公式断行和过密要点。`check_deck.py` 对最终 pptx/spec 做 26 项检查，覆盖数字/图号证据链、模板、字号、溢出、备注、版本记录与编辑不变量。
+5. **结构化交付与迭代**：`finalize_result.py` 动态对齐契约字段，写 `result.json`、`slide_gold.json`、`chart_policy.json`、逐页预览、版本与运行日志。后续换受众、换语言、压缩、插图或改写，经 `edit_deck.py` 的 `rewrite/compress/set_caption/...` 计划或 `--rollback` 回退，不直接手改成稿而丢失版本证据。
+
+**适用与边界。** 适用于含论文 PDF/TeX/文本的学术汇报生成，以及已有 `starting_deck` 的版本化编辑。不是论文综述、科研绘图算法、纯文字润色或 PPT 软件本身。缺图、扫描件无法抽字、模板缺失、渲染器缺失或契约不支持时，应保留可核验降级并在 `uncertainty` 说明。官方运行环境将 Skill 安装到 `/skills/weekly-skill`，在 `/input` 读案例、`/app/work` 中间产物、`/app/output` 结果；安装/调用、边界、失败处置和最小示例见 `SKILL.md` 与 `references/usage.md`。
+
+**本轮相对 v2 的关键改动。** v2 证明了流程能在本地过检查，却仍由自动摘句/模板句主导页面文案，v3 不再把“结构通过”当成“内容会讲”。新增证据 brief、模型主写稿、作者校验门；同时把观察真实渲染后的文字修订做成有原因、有 before/after、有快照的版本化编辑，而不是绕过检查手修成稿。对 v3 本地稿做了多轮真实 PNG 目检：标题缩至单行、要点去断尾/删虚词、图注缩至一行、密度较高的结构/光学/机理页重新分句但保留关键数字、图表引用及其定位。
+
+## 好效果：平台暴露了质量上限；本轮先解决主因，结果待平台复评
+
+- **已发生的事实**：v1 平台 69.33，v2 最终约 69.0，平台基础对照约 69.0；同期平台公开最高约 83，中位约 75.3（v1 阶段记录）。也就是说 v2 的通用化/鲁棒性修复没有带来平台分跃升，不能把本地满分当作平台效果。约束和稳定性是本轮要守住的底线，主要增量转向学术讲解质量和真实排版。
+- **本地可复跑验证**：v3 示例（固定论文、20 分钟中文汇报）最终 `deck.pptx` 11 页、11 页备注；PowerPoint COM 真实导出 11 页 PNG；`check_deck` 26/26；`finalize_result` 成功、契约字段全部就绪。`evaluators/run_eval.py` 本地报告为实际效果 40/40、使用增益 25/25、创新 15/15、可靠 10/10、生态 10/10，总计 100/105（不含 GitHub 5 分）；这是本地结构/证据/完整性评测，不是官方预测。
+- **回归与复用**：对旧 `starting_deck` 路径做了独立运行（10 页、真实渲染、26/26、success）；对英文 `--legacy-auto` 兼容路径做了独立运行（10 页、真实渲染、26/26、success）；fresh 中文路径验证了“无 authored 即停、无伪成交付”。按效率授权没有重复跑所有历史压力用例；上游处理仍保留缺图/缺模板/无渲染器的诚实降级，但不把它们包装成 v3 已验证的新增平台表现。
+- **能与不能下的结论**：当前有证据表明交付物完整、真实可打开可编辑、数字/引用可追溯，且 v3 的工作流确实把文案主笔交还给 Agent；没有 v3 官方分数，不能声称分数增加。公开 GitHub 提交、平台复评和任何后续方向由用户根据出分决定；本包不预填、不伪造平台分数，不附二进制示例答案。
+
+## 复跑入口（示例是接口说明，不是官方结果）
+
+```bash
+# 在装好本 Skill 的 Agent 环境中，以实际输入/输出目录替换
+python scripts/run_pipeline.py --case /input/case.json --work /app/work --outdir /app/output --phase prepare
+# 作者读 /app/work/authoring_brief.md 与 .json，写 /app/work/authored_deck.json 后：
+python scripts/content_studio.py validate --work /app/work
+python scripts/run_pipeline.py --case /input/case.json --work /app/work --outdir /app/output --phase finish
+```
+
+有既有 deck 时使用 `--starting-deck` 走导入/版本化编辑；无模型时仅兼容 `--legacy-auto`，不应把它当作 v3 质量主路径。完整方法与失败处理见 `references/usage.md`、`references/authoring_quality.md`、`references/edit_ops.md`。

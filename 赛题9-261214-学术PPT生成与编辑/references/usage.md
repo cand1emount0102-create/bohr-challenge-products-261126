@@ -14,8 +14,9 @@
 ## 限制与边界
 - 不写论文精读结论、不重绘论文插图、不做论文写作润色；只做「论文 → 可讲页级 deck + 证据映射 + 可回溯编辑」。
 - 不杜撰数值/引用：页面数字、单位与 `Fig./Table` 编号来自论文 PDF 原文；缺图时保留文字引用并记 `uncertainty`。
-- 草稿是规则生成，受众语言改写可交 Agent；改写**不得**改数字、单位、图表编号与定位（`edit_deck.py` 的 `invariants` 核对）。
-- 不改模板母版/主题/配色；版面观感、动画与转场不在范围内。
+- v3 的初稿由执行 Agent 在阅读证据 brief 后主笔，规则脚本只抽取、校验与版式组装；英文/中文、学科与汇报模板均不写死。
+- 改写**不得**改数字、单位、图表编号与定位（`edit_deck.py` 的 `invariants` 核对）；`set_caption` 同样保留原图号与关键条件。
+- 不改模板母版/主题/配色；真实渲染后若标题/要点/图注有孤行或公式断行，可在版本化编辑内由 `rewrite`/`set_caption` 收敛；动画与转场不在范围内。
 - 本地复刻与平台正式案例/模板可能不同，换模板后需重核 `available_layouts` 与版位几何。
 
 ## 依赖
@@ -27,15 +28,18 @@
   `ea_fallbacks_cross_platform` 中选首个可用字体（不声称已嵌入字体）。
 - `notes_master.json`（assets）提供备注母版 XML，模板缺 notesMaster 时自动注入。
 
-## 流程（9 步）
+## 流程（上游证据 + 主笔门 + 9 步流水线）
 1. `inspect_inputs.py`：读 `case.json` 的 `output_contract` 与约束，探测模板/论文/`starting_deck`（兼容多套键名）；
    无可用模板时合成默认模板兜底。产出 `00_contract.json`、`01_inputs.json`、`02_template.json`、`paper_pages.json`。
 2. `analyze_paper.py`：抽章节树、图/表题注、数值事实、研究问题/局限/结论句 → `paper_analysis.json`。
 3. `extract_figures.py`：按 PDF 页序 + 题注顺序对齐并抽图 → `work/figures/`、`figures_map.json`。
-4. `draft_spec.py`（无 `starting_deck`）或 `import_deck.py`（有 `starting_deck`）：生成 `work/deck_spec.json`（v1）；
-   `draft_spec.py` 按 `language` 输出中/英文案，未被引用的 Fig/Table 以"另见/See also"挂到方法或背景页。
-   Agent 打开审阅改写要点与讲稿（不改数字/单位/引用/定位）。
-5. `edit_deck.py`：按 `work/edit_plan.json`（或 `--auto`）执行编辑 → `versions/v1|v2/deck_spec.json`、
+4. **主笔门（无 `starting_deck`，v3 默认）**：`content_studio.py prepare` 从已抽取证据生成
+   `work/authoring_brief.md/json`。执行 Agent 阅读逐字原句、图表与关键数值，亲自写
+   `work/authored_deck.json`（角色、结论式标题、1–4 条完整要点、讲稿、证据定位、逐字引用、图注）；
+   `content_studio.py validate` 的 hard error 清零后，`assemble` 校验并组装成 `work/deck_spec.json`（v1）。
+   `draft_spec.py` 自动摘句只作 `--legacy-auto` 后备，不生成 v3 主路径成稿。
+   有 `starting_deck` 则仍由 `import_deck.py` 解析并保留既有内容，不走主笔门。
+5. `edit_deck.py`：按 `work/edit_plan.json` 执行 Agent 编辑 → `versions/v1|v2/deck_spec.json`、
    `work/edit_log.json`、`work/version_history.json`、`work/edit_summary.json`；`--rollback vN` 可回退。
 6. `build_deck.py`：在模板包上生成 `outdir/deck.pptx`（占位符、等比图片、**可见图注**、notesSlide、自动字号、跨平台字体）。
 7. `render_preview.py`：真实渲染 `preview.pdf` + `preview_slideNN.png` → `work/render_log.json`。
@@ -43,26 +47,32 @@
 9. `finalize_result.py`：按契约动态对齐 `outdir/result.json`，产出 `slide_gold.json`、`chart_policy.json`、`run_log.json`，
    打包 `usage_notes.md`、`reproduce.py`、`scripts/`、`assets/`、`versions/`、`edit_log.json`、`version_history.json` 等。
 
-`run_pipeline.py`（鲁棒版）按顺序执行上述 9 步：任一步失败不中止，记录 rc/耗时/日志到 `work/pipeline_log.json`
-（→ `run_log.json`）；spec 无效时 `fallback_spec` 生成 8 页诚实占位骨架；**最后总是执行 finalize**，缺 deck/verification
+`run_pipeline.py`（鲁棒版）按顺序执行上述流水线：任一步失败不中止，记录 rc/耗时/日志到 `work/pipeline_log.json`
+（→ `run_log.json`）；spec 无效时 `fallback_spec` 生成 8 页诚实占位骨架；**最终总是尝试 finalize**，缺 deck/verification
 时写 `critical_failed` 并标 `status=partial`。
+
+**主笔是正常停顿，不是流水线失败**：v3 无主笔稿时 `prepare`/首次 `auto` 写 `content_gate.json`、输出
+`AUTHORING_REQUIRED` 并停在上游；主笔校验未过则 `AUTHORING_VALIDATION_FAILED`，不会把坏稿构建成 PPT。
+按 brief 写作、`validate` 清错、再 `--phase finish`。已验收的 `authored_deck.accepted.json` 保留着，
+之后仅改 `edit_plan.json` 再 `finish` 会从同一 v1 快照重放编辑，不能绕过版本记录手改运行时 spec。
 
 ## 最小示例
 ```bash
 export SKILL_DIR=/skills/weekly-skill
 python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output
-# 审阅改写 /app/work/deck_spec.json 要点/讲稿（不改数字/引用/定位）
-# 需要自定义编辑时写 /app/work/edit_plan.json（见 assets/edit_playbook.json），重跑：
-python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output --redraft
-# 只重跑编辑+构建+渲染+自检+交付（已有 v2 会被保留；要重做编辑先 --redraft 或删除 work/deck_spec.json）
+# 首次会停在 AUTHORING_REQUIRED：读 /app/work/authoring_brief.md，写 /app/work/authored_deck.json
+python "$SKILL_DIR/scripts/content_studio.py" validate --work /app/work
+python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output --phase finish
+# 打开 outdir/preview_slideNN.png 目检；要改标题/要点/图注时写 work/edit_plan.json（从 v1 重放），再：
+python "$SKILL_DIR/scripts/run_pipeline.py" --case /input/case.json --work /app/work --outdir /app/output --phase finish
 ```
 分步等价命令（调试用）：
 ```bash
-python scripts/inspect_inputs.py --case /input/case.json --work /app/work
-python scripts/analyze_paper.py --work /app/work
-python scripts/extract_figures.py --work /app/work
-python scripts/draft_spec.py --work /app/work
-python scripts/edit_deck.py --work /app/work --edits /app/work/edit_plan.json
+python scripts/run_pipeline.py --case /input/case.json --work /app/work --outdir /app/output --phase prepare
+# 阅读工作区 brief 后写 authored_deck.json
+python scripts/content_studio.py validate --work /app/work
+python scripts/content_studio.py assemble --work /app/work
+python scripts/edit_deck.py --work /app/work --edits /app/work/edit_plan.json --config assets/deck_config.json
 python scripts/build_deck.py --spec /app/work/deck_spec.json --template input/template.pptx --out /app/output/deck.pptx
 python scripts/render_preview.py --deck /app/output/deck.pptx --spec /app/work/deck_spec.json --outdir /app/output
 python scripts/check_deck.py --deck /app/output/deck.pptx --spec /app/work/deck_spec.json --work /app/work
@@ -70,17 +80,22 @@ python scripts/finalize_result.py --work /app/work --outdir /app/output
 ```
 
 ## 复跑与确定性
-- 全流程无随机采样、无时间相关分支（时间戳仅写入日志，不参与内容生成）；同一输入重复运行 deck 内容一致
-  （zip 条目时间戳除外，`verification.json` 记 `deck_sha256` 便于比对）。
+- 全流程无随机采样、无时间相关分支（时间戳仅写入日志，不参与内容生成）；同一输入与同一 `authored_deck.json`/`edit_plan.json`
+  重复运行 deck 内容一致（zip 条目时间戳除外，`verification.json` 记 `deck_sha256` 便于比对）。
+- `--phase finish` 从已保存的 v1 快照重放 `edit_plan.json` 到 v2，不会重复删除/合并；改变主笔内容应修改
+  `authored_deck.json` 后重新 `validate`，需要重做初稿时用全新 work 目录最干净。
 - `reproduce.py` 是 `run_pipeline.py` 的同义入口；`work/versions/` 保存编辑前/后 spec 快照，可逐版重现。
 
 ## 维护与版本
-- 当前 `skill_version = q9-academic-deck-edit-v2`（`assets/deck_config.json`）。
+- 当前 `skill_version = q9-academic-deck-edit-v3`（`assets/deck_config.json`）。
 - `assets/deck_config.json`：版面几何（含 `figure_caption`）、字号档、`key_number_coverage_min` / `refs_coverage_min`、
   `show_figure_caption` / `caption_pt`、`fonts.ea_fallbacks_cross_platform`、阈值与 `edit_rules`。
 - `assets/slide_roles.json`：`role → plan_role`（中）/`plan_role_en`（英）叙事角色映射；
   `assets/slide_patterns.json`：默认标题（`default_title*/notes*_en`）/词表/术语对照。
 - `assets/edit_playbook.json`：可用编辑操作（op）说明与默认自动序列。
+- `scripts/content_studio.py`：v3 主笔工作台（`prepare` 写 brief、`validate` 做证据/数值/篇幅/笔记质量门、`assemble` 写 v1 spec）；
+  `authored_deck.json` 契约与写作方法见 `references/authoring_quality.md`。
 - `scripts/mini_template.py`：无模板时合成默认模板（单独可运行：`python mini_template.py out.pptx`）。
-- v2 回归案例：`runs/q9v2_reg/{en,limit8,minimal,startdeck,notpl,nopaper}`（本地验证用，不进提交包）。
+- v2 回归案例：`runs/q9v2_reg/{en,limit8,minimal,startdeck,notpl,nopaper}`（历史本地验证用，不进提交包）；
+  v3 主笔路径与回归结果见交付时的 `reports/`（不要把旧轮分数当当前版本平台分）。
 - 变更时同步更新 `skill_version` 与本文件"维护与版本"段，并在 `report/阶段报告-Q9.md` 记"改动→得分"。

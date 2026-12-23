@@ -1,11 +1,17 @@
 {
-  "skill_version": "q9-academic-deck-edit-v2",
+  "skill_version": "q9-academic-deck-edit-v3",
   "default_slide_limit": 14,
   "default_duration_minutes": 20,
   "min_slides": 8,
   "min_body_pt": 16,
   "min_title_pt": 26,
-  "body_pt_candidates": [20, 19, 18, 17, 16],
+  "body_pt_candidates": [
+    20,
+    19,
+    18,
+    17,
+    16
+  ],
   "max_bullets_per_slide": 4,
   "methods_max_bullets_before_edit": 5,
   "bullet_max_chars": 88,
@@ -33,13 +39,48 @@
     "title_only": "Title Only"
   },
   "geometry": {
-    "title": [0.67, 0.3, 12.0, 1.25],
-    "body": [0.67, 1.75, 12.0, 4.95],
-    "body_with_picture": [0.67, 1.75, 4.95, 4.95],
-    "picture": [5.85, 1.95, 6.75, 3.8],
-    "figure_caption": [5.85, 5.82, 6.75, 0.85],
-    "cover_title": [0.85, 1.75, 11.63, 1.95],
-    "cover_subtitle": [1.0, 3.95, 11.33, 1.5]
+    "title": [
+      0.67,
+      0.3,
+      12.0,
+      1.25
+    ],
+    "body": [
+      0.67,
+      1.75,
+      12.0,
+      4.95
+    ],
+    "body_with_picture": [
+      0.67,
+      1.75,
+      4.95,
+      4.95
+    ],
+    "picture": [
+      5.85,
+      1.95,
+      6.75,
+      3.8
+    ],
+    "figure_caption": [
+      5.85,
+      5.82,
+      6.75,
+      0.85
+    ],
+    "cover_title": [
+      0.85,
+      1.75,
+      11.63,
+      1.95
+    ],
+    "cover_subtitle": [
+      1.0,
+      3.95,
+      11.33,
+      1.5
+    ]
   },
   "colors": {
     "title": "1F3864",
@@ -50,7 +91,14 @@
   "fonts": {
     "latin_fallback": "Calibri",
     "ea_fallback": "Microsoft YaHei",
-    "ea_fallbacks_cross_platform": ["Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "SimSun"]
+    "ea_fallbacks_cross_platform": [
+      "Microsoft YaHei",
+      "Noto Sans CJK SC",
+      "Noto Sans SC",
+      "Source Han Sans SC",
+      "WenQuanYi Micro Hei",
+      "SimSun"
+    ]
   },
   "style_overrides": {
     "title_bold": true,
