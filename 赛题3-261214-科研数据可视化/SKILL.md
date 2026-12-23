@@ -1,6 +1,6 @@
 ---
 name: scientific-data-visualization
-description: 科研数据可视化技能（从原始数据表到可投稿图件、绘图代码与独立图注）。当输入是含缺失/哨兵（如 -999）/重复记录/类别写法不一致的科研表格（CSV/TSV/XLSX/SQLite/JSON，宽表或长表、中英文列名），需要按数据结构与分析目的选择图型、做视觉编码与标注、输出 SVG/PNG/PDF 发表级图件、可复跑绘图代码、独立可读图注（n/误差线/检验/单位）与 result.json 时使用。不插补缺失、不编造单位、不删除异常值；图型推荐须给出理由与被拒图型原因。
+description: 科研数据可视化技能（从原始数据表到可投稿图件、绘图代码与独立图注）。当输入是含缺失/哨兵（如 -999）/重复记录/类别写法不一致的科研表格（CSV/TSV/TXT/无表头 `.data`/XLSX/XLS/SQLite/JSON，宽表或长表、中英文列名），需要按数据结构与分析目的选择图型、做视觉编码与标注、输出 SVG/PNG/PDF 发表级图件、可复跑绘图代码、独立可读图注（n/误差线/检验/单位）与 result.json 时使用。不插补缺失、不编造单位、不删除异常值；图型推荐须给出理由与被拒图型原因。
 ---
 
 # 科研数据可视化：从数据表到可投稿图件
@@ -22,12 +22,15 @@ description: 科研数据可视化技能（从原始数据表到可投稿图件�
 ## 1. 运行时事实（每次先确认，不要凭记忆）
 
 1. 输入在 `/input`：`case.json`（含 `output_contract`）、`task.md`、数据表、可能的数据字典/材料与 SQLite 库。
+   支持 CSV/TSV/TXT/无表头 `.data`（自动识别表头）、XLS/XLSX、SQLite、记录型 JSON；长表头（如
+   `Cement (component 1)(kg in a m^3 mixture)`）会按数据字典字段自动对齐并提取"表头明确写出的单位"。
 2. `output_contract` 字段**逐案例变化**；`result.json` 必须覆盖它列出的全部字段（含 `case_id`）。
    **不要写死字段名**——用 `scripts/align_contract.py` 按语义槽落位。
 3. 运行产物写 `/app/output`，中间件写 `/app/work`；提交包只收文本，运行时图件/PDF 不进提交包。
-4. 预算：64 次模型请求 / 900 秒 / 单次响应 16384 tokens。**一条命令跑完**（`run_case.py`）最省预算。
-5. 脚本在**本 SKILL.md 同目录的 `scripts/`**。若当前目录不是 Skill 目录（例如 `/skills/weekly-skill`），
-   先定位本文件所在目录并统一用绝对路径：`SKILL_DIR="<SKILL.md 所在目录>"`。
+4. 预算：64 次模型请求 / 900 秒 / 单次响应 16384 tokens（整题 3 案例）。**一条命令跑完**（`run_case.py`）最省预算；
+   不要逐行读大 CSV 或每次重跑自测。
+5. 脚本在**本 SKILL.md 同目录的 `scripts/`**。每个 bash 块都先写
+   `SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"`（当前环境若装在别处，把值换成 SKILL.md 实际所在目录）。
 
 ## 2. 硬规则（违反即扣分；编号供自查引用）
 
@@ -64,17 +67,27 @@ description: 科研数据可视化技能（从原始数据表到可投稿图件�
 
 ## 3. 步骤（LLM 负责审阅与决策，脚本负责确定性执行）
 
+### 快速路径（推荐，一次命令出全部产物）
+```bash
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
+```
+它会按 `/input/case.json` 的 `output_contract` 自动落位并写完 `/app/output/result.json`。
+只有需要人工改图型/字段（`--plan my_plan.json`）或排查失败时，才走下面拆分步骤（仍用 `/app/work` 绝对路径）。
+
 ### Step 1 读契约 + 发现输入
 ```bash
-python "$SKILL_DIR/scripts/discover_inputs.py" --input /input --work work
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/discover_inputs.py" --input /input --work /app/work
 ```
 - 按内容识别：`case.json`（契约）→ `task.md`（任务文本）→ 主表（CSV/TSV/XLSX/SQLite/JSON）→ 数据字典（JSON/YAML/MD）。
 - 读 `work/01_contract.json` 列出契约字段作为交付清单；读 `work/data_dictionary.json` 的单位/标签/类别/QC 规则。
 
 ### Step 2 确认口径 + 审阅图象计划（关键判断在这步）
 ```bash
-python "$SKILL_DIR/scripts/prepare_data.py" --work work          # 可选 --keep-duplicates
-python "$SKILL_DIR/scripts/plan_chart.py" --work work            # 生成 work/plot_plan.json
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/prepare_data.py" --work /app/work          # 可选 --keep-duplicates
+python "$SKILL_DIR/scripts/plan_chart.py" --work /app/work            # 生成 /app/work/plot_plan.json
 ```
 - 默认计划由"数据结构 × 任务关键词"自动给出；**你必须读 `work/task_text.md` 与 `work/plot_plan.json` 审阅**：
   图型是否回答了任务问题？所画指标/分组是否正确？单位/标签是否正确？
@@ -84,21 +97,24 @@ python "$SKILL_DIR/scripts/plan_chart.py" --work work            # 生成 work/p
 - 低基数整数列（如 `class=1/2/3`）只有在字典声明 categories 或列名像分组词时才当分组；
   否则保持连续测量，避免误把数值编码当类别。
 
-### Step 3 一条命令出全部产物（推荐）
+### Step 3 一条命令出全部产物（与快速路径相同，可带自定义计划）
 ```bash
-python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
 ```
 内部顺序固定：`discover → prepare → plan → compute_stats → render → 发布代码/数据 → caption/encoding →
 独立复核 verify → 按契约落位 result.json`。可选：`--plan my_plan.json`、`--keep-duplicates`。
 
 ### Step 4 读复核报告，决定交付状态
-- 打开 `output/verification.json`：9 类检查（文件/导出规格/SVG 文字层/统计重算/注释一致/行数守恒/可及性/契约/可复跑）。
+- 打开 `/app/output/verification.json`：9 类检查（文件/导出规格/SVG 文字层/统计重算/注释一致/行数守恒/可及性/契约/可复跑）。
   任一项不过：`status=partial` + `uncertainty` 列出失败项；能修就修（改计划/补单位/换字体）后重跑。
-- `output/result.json` 的 `status` 只能是 `success / partial / failed`，与实测一致。
+- `/app/output/result.json` 的 `status` 只能是 `success / partial / failed`，与实测一致。
 
-### Step 5 自测（交付前）
+### Step 5 本地调试自测（可选；正常案例交付不要运行，省时间与上下文）
+仅当修改了本 Skill 脚本后需要回归时运行（输出约 18KB、耗时约 35 秒）：
 ```bash
-python "$SKILL_DIR/scripts/selftest.py"     # 24 项端到端夹具（各图型/输入形态/异常分支）
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/selftest.py" --quiet     # 26 项端到端夹具（各图型/输入形态/异常分支）
 ```
 
 ## 4. 脚本
@@ -115,7 +131,7 @@ python "$SKILL_DIR/scripts/selftest.py"     # 24 项端到端夹具（各图型/
 | `align_contract.py` | 按契约语义槽落位 result.json（`contract_adapter` 发现契约） | 补默认值字段如实记 `defaulted_by_type` 并 `partial` |
 | `run_case.py` | 端到端编排（推荐入口） | 任一步失败写诚实 `failed` result.json |
 | `theme.py` | 配色/字体/字号/线宽/可及性实测（可被其他脚本复用） | 无可用字体 → 回退 DejaVu Sans 并告警 |
-| `selftest.py` | 24 项端到端自测 | 任一失败退出码 1 |
+| `selftest.py` | 26 项端到端自测（支持 `--quiet`） | 任一失败退出码 1 |
 | `contract_adapter.py` | 契约发现/归一化（被 `align_contract` 复用） | 找不到契约 → 只写通用字段并注明 |
 
 ## 5. 异常处理（逐条给处置，不许沉默）
@@ -124,6 +140,8 @@ python "$SKILL_DIR/scripts/selftest.py"     # 24 项端到端夹具（各图型/
 |-|-|
 | 空表 / 只有表头 / 整列缺失 | 不产假图；能画部分字段则只画可用字段并 `partial`，否则 `status=failed` 写明原因 |
 | 表头前有序言/注释行 | 取第一条分成 ≥2 列且非 `#` 开头的行作表头，之前行记 preamble，locator 仍用源文件物理行号 |
+| 无表头数据（`.data`/无表头 CSV） | 首行多数格可解析为数值 → 判无表头：列名暂记 `column_1..N`，首行作为数据；若数据字典字段数相同则按字段顺序对齐，并在 `prepare_report.json` 的 `schema_harmonization` 与 `notes` 写明 |
+| 长/冗长表头（Excel 导出常见） | 按数据字典字段词元对齐（`Cement (component 1)(kg in a m^3 mixture)` → `cement`），并从表头括号解析明确单位（`kg/m3`/`day`/`MPa`）与显示名；字典已有标签/单位优先 |
 | 缺失值（空串 blank / 哨兵 -999 等 sentinel） | 判缺失并逐格登记 `missing_report.csv`，按变量成对排除；**不插补**、不把哨兵当真实低值 |
 | 缺失列（整列为空） | 记 `整列缺失/不可用`，不进入图型候选，不占面板 |
 | 样本量不足（组 n=1 或 n=2） | n<2 不画 SD 误差线并标注；n<3 跳过 Shapiro 检验自动改非参数检验；不硬算显著性 |
@@ -151,14 +169,14 @@ python "$SKILL_DIR/scripts/selftest.py"     # 24 项端到端夹具（各图型/
 - [ ] `chart_selection.json` 有推荐理由与被拒图型原因（为什么不推荐饼图/双轴/截断柱…）
 - [ ] 缺失未插补、无哨兵残留；改动逐格在 `data/change_log.csv`；重复/删除行有 locator
 - [ ] 图上数字与 `stats/summary_stats.csv` 一致（`verify_figure.py` 独立重算通过）
-- [ ] `python "$SKILL_DIR/scripts/selftest.py"` 24/24；提交包里没有任何二进制文件（png/pdf/zip 等）
+- [ ] 正常交付不必跑 selftest；如改动过脚本，本地 `python "$SKILL_DIR/scripts/selftest.py" --quiet` 应为 26/26；提交包里没有任何二进制文件（png/pdf/zip 等）
 
 ## 7. 最小调用示例（示意，非正式案例结果）
 
 ```bash
-SKILL_DIR="/skills/weekly-skill"
-python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
-python "$SKILL_DIR/scripts/selftest.py"
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
+# 可选：python "$SKILL_DIR/scripts/selftest.py" --quiet
 ```
 
 示意输出（**示例，不是平台得分**）：
@@ -179,3 +197,4 @@ python "$SKILL_DIR/scripts/selftest.py"
 - `references/input-and-contract.md`：输入形态、`output_contract` 语义落位与诚实状态约定。
 - `references/example-walkthrough.md`：合成数据示例（明确标注"示意，非正式案例"）全流程走查。
 - `templates/plot_plan.template.json`、`templates/caption.template.md`、`templates/style.palette.json`：可直接改用的配置与图注模板。
+- 根目录 `usage.md`：完整使用与方法说明（安装/依赖、调用、输入输出、方法、限制、维护、自测、许可）；`references/` 为按需加载的细则。

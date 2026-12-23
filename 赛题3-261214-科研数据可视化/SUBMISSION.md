@@ -1,6 +1,6 @@
 # Q3 科研数据可视化 · 作品说明
 
-> 提交包只含文本：`SKILL.md`、`scripts/`（13 个 Python，含公共库与主题）、`references/`（7 篇说明）、`templates/`（3 个可复用模板/配置）、本文件、`GITHUB_URL.txt`。
+> 提交包只含文本：`SKILL.md`、`scripts/`（13 个 Python，含公共库与主题）、`references/`（7 篇说明）、`templates/`（3 个可复用模板/配置）、`usage.md`、本文件、`GITHUB_URL.txt`。
 > 运行时的图件（SVG/PNG/PDF）、CSV、`result.json` 全由 Skill 在 `/app/output` 现场生成，不进提交包。
 
 ## 好任务
@@ -18,9 +18,10 @@
 一条命令跑完一个案例（脚本在 `SKILL.md` 同目录 `scripts/` 下，统一用绝对路径调用）：
 
 ```bash
-SKILL_DIR="<SKILL.md 所在目录，通常 /skills/weekly-skill>"
-python "$SKILL_DIR/scripts/run_case.py" --input /input --work work --out output
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"   # 装在别处时改成 SKILL.md 实际目录
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
 # 可选：--plan my_plan.json 覆盖自动计划；--keep-duplicates 仅标记重复行
+# 正常案例交付不必跑 selftest（省时间/上下文）；改过脚本时再本地运行 selftest.py --quiet
 ```
 
 内部固定顺序：**发现输入/契约/字典 → 数据口径确认（逐格留痕） → 图型计划（推荐理由+被拒图型） →
@@ -50,10 +51,13 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 | 显式图型要求优先：任务文本点名箱线图/柱状图/散点图/热图/折线图/直方图/堆叠图（含英文同义词）且数据支持时覆盖自动推断并记 `notes` 理由；不支持时保留自动图型并在 `uncertainty` 写明冲突 | 只看"目的"可能违背任务明确指定的图型 |
 | 显著性标注：箱线图（面板 ≤6、2–5 组）画两两比较括号与星号（*** p_adj<0.001 / ** <0.01 / * <0.05 / ns；Holm 校正，两组用主检验 p），图注定义阈值与精确 p 表位置；>6 面板小多图不画括号并说明 | 题面评分点含"显著性标记"；不画会被判要素缺失，乱画/不定义会误导 |
 | 结果摘要给数据驱动"主要发现"（各组中位数最高/最低、相关方向与 R²、目标 |r| 排序），仅描述事实不宣称因果 | 评审读 `result.json` 即能看到可核对的结论而非只有流程 |
+| 输入形态兜底：无表头 `.data/.dat`（首行 ≥60% 为数值→按数据行，列名 `column_1..N`，字典字段数相同按顺序对齐）；长/冗长表头（`Cement (component 1)(kg in a m^3 mixture)`）按词元对齐字典字段并提取表头括号内单位（`kg/m3`/`day`/`MPa`）；只有 `units` 映射的字典不再把单位当字段标签；热图按最长变量名动态加宽画布/留白防截断 | 隐藏案例若用 UCI 原生 `.data`/`xls` 风格长表头，之前会直接读不出或单位/标签丢失；单位被当标签会让图注排序显示 `kg/m3` 而非变量名 |
+| 任务用"各成分/各因素/各指标"等泛指时，预测变量取全部非目标数值字段（不只看被点名字段）→ 全变量相关矩阵+目标 \|r\| 排序；否则才走显式/点名字段 | 只看点名字段会把"各成分与强度关系"退化成单个 age–strength 散点，答不全问题 |
+| `SKILL.md` 每个 bash 块自包含 `SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"` + 绝对 `/app/work`、`/app/output`；一条命令优先；selftest 移为"仅改脚本后本地调试（`--quiet`）" | Agent 直接复制命令即可执行；不再每案例浪费约 35s 与 ~18KB 输出上下文 |
 
 ### 输入输出
 
-- 输入：`/input` 下 `case.json`（含 `output_contract`）、`task.md`、数据表（CSV/TSV/XLSX/SQLite/记录 JSON）、数据字典（JSON/YAML/MD）、SQLite 库。
+- 输入：`/input` 下 `case.json`（含 `output_contract`）、`task.md`、数据表（CSV/TSV/TXT/无表头 `.data/.dat`、XLS/XLSX、SQLite、记录 JSON）、数据字典（JSON/YAML/MD）、SQLite 库。
 - 输出（`/app/output`）：`figures/fig1.{svg,png,pdf}`、`caption.md`、`encoding.json`、`chart_selection.json`、
   `stats/{summary_stats.json,summary_stats.csv,hypothesis_tests.csv,pairwise_tests.csv,correlation_matrix.csv}`、
   `stats/{effect_size_ranking.csv,correlation_with_target.csv}`（按图型生成）、
@@ -76,7 +80,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 （`-999` 当数值参与均值、类别不归一、只交默认 PNG 柱状图、不交代码/编码/独立图注）。
 **这不是平台分数，也不是平台正式案例结果。**
 
-| 维度（本地口径 40/25/15/10/10 + GitHub 5） | 复刻基线 | 本作品（v5） |
+| 维度（本地口径 40/25/15/10/10 + GitHub 5） | 复刻基线 | 本作品（v7） |
 |-|-:|-:|
 | 实际效果（40） | 低（只交 1 张 PNG、无代码/单位/统计） | 40.0 |
 | 使用增益（25） | 0（无对照口径记 0） | 25.0 |
@@ -88,7 +92,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 
 > 本地分只用于防退步/找缺陷；GitHub 5 分故意**不**在运行产物里伪造 `GITHUB_URL.txt` 去刷（那是提交包文件），因此本地上限 100/105。
 
-逐轮（v1→v5 本地分持平 100/105，是评测器已触顶；迭代按题面自审补真实缺口，不刷本地指标）：
+逐轮（v1→v7 本地分持平 100/105，是评测器已触顶；迭代按题面自审补真实缺口，不刷本地指标）：
 
 | 轮 | 版本 | 本地总分 | 真实改动（面向网站侧评分） |
 |-|-|-:|-|
@@ -98,6 +102,8 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 | 3 | v3 | 100.0 | 图注效应量符号（η²/ε²/Cohen's d/r_rb）与措辞修正；`result.summary` 用 `p < 0.001` 可读格式；分组散点每组 OLS/统计也纳入独立重算比对；新增分组散点端到端夹具；`selftest` 19/19 |
 | 4 | v4 | 100.0 | **多指标不截断**：去掉 6 面板上限，7–16 指标用 3/4 列紧凑网格全覆盖（Wine 式 13 指标本地复刻数据实测 9/9 复核通过）；新增效应量排序表与图注前 3 关键指标；**目标变量感知**：多预测变量 vs 单一因变量改出全数值相关矩阵 + 与目标 \|r\| 排序表/图注（Concrete 式 9 变量本地复刻数据实测 9/9），1–2 预测变量仍走散点+OLS；图注重复口径按实际策略动态表述（区分去重/仅标记）；校验器兼容折行轴标目与分段文本；`selftest` 21/21 |
 | 5 | v5 | 100.0（本地复刻） | **按题面显式要求与评审可读性再补三处**：①任务点名图型（箱线图/柱状图/散点图/热图/折线图/直方图/堆叠图）时在数据支持前提下覆盖自动推断并在 `notes`/`uncertainty` 说明；②箱线图（≤6 面板、2–5 组）绘制显著性括号+星号（Holm 校正 p，图注定义阈值与精确 p 表位置）；③`result.json` 摘要新增数据驱动"主要发现"（中位数最高/最低组、相关方向与 R²、目标 \|r\| 排序）；④契约字段名陌生时按 `description` 语义兜底（新增 t22/t23/t24）；`selftest` 24/24 |
+| 6 | v6 | 100.0 | 提交包 21/26 文件 CRLF → 统一 LF（不改语义；bundle 409.6KB）；`selftest` 24/24 |
+| 7 | v7 | 100.0（本地复刻） | **输入形态与提示可靠性**：①支持无表头 `.data/.dat`（首行多数数值判无表头、字典顺序对齐）与 UCI 原生 `wine.data`/`bezdekIris.data` 实测 9/9；②长表头按字典字段对齐并从表头括号提取单位（Concrete_Data.xls 实测 9×9 热图 9/9，标签变 Cement/Water…+kg/m3）；③修复只有 `units` 映射的字典把单位当字段标签的 bug（图注目标排序不再显示 kg/m3）；④"各成分/各因素/各指标"泛指时预测变量取全部非目标数值字段；热图按最长标签动态加宽 170×130mm/留白；⑤`SKILL.md` 命令块自包含默认 `SKILL_DIR` + 绝对 `/app/work`/`/app/output`，一条命令优先、selftest 改为可选 `--quiet`；⑥新增根目录 `usage.md` 完整说明；图注明示线性/log10 刻度与空间比例尺不适用；⑦新增 t25/t26 → `selftest` 26/26 |
 
 ### 本地复刻案例的实测事实（本次运行，非平台评分）
 
@@ -105,7 +111,7 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 - 数据口径：原始 153 行 → 去重 4 行（字典 QC2 要求保留首次）→ 分析 149 行；缺失 `blank=6 / sentinel=4` 格逐格登记、**未插补**；类别归一 3 格逐条 `old→new+locator`；异常值 IQR 只标记不删未盖帽；
 - 统计：4 面板各自 Shapiro-Wilk+Levene 后自动选择（(b) 满足前提 → One-way ANOVA，η²=0.399；其余 Kruskal-Wallis，p<0.001，ε²=0.650/0.874/0.879），事后 Mann-Whitney U+Holm 逐对写入 CSV；图上 n 与 p 全部被独立重算核对通过；
 - 复核：`verification.json` **9/9 全过**（文件/导出规格/SVG 文字层/统计重算/注释一致/行数守恒无插补/可及性/契约字段/逐字节复跑 SVG+PNG+PDF 一致）；
-- 自测：`scripts/selftest.py` **24/24**（7 种图型 + 长表/宽表 + 中文列名 gb18030 + SQLite + 表头序言行 + 任务材料单位提取 + 动态契约改名 + 窄表重复仅标记 + 空列/常量列/小组 n=1 + 无数值字段诚实 failed + 分组散点 + 13 指标全覆盖网格 + 目标变量相关热图 + 显式图型要求覆盖 + 显著性括号 + 陌生契约字段按描述落位 + 配色阈值实测）。
+- 自测：`scripts/selftest.py --quiet` **26/26**（7 种图型 + 长表/宽表 + 中文列名 gb18030 + SQLite + 表头序言行 + 任务材料单位提取 + 动态契约改名/描述语义 + 窄表重复仅标记 + 空列/常量列/小组 n=1 + 无数值字段诚实 failed + 分组散点 + 13 指标全覆盖网格 + 目标变量相关热图 + 显式图型要求覆盖 + 显著性括号 + 无表头 `.data`+字典顺序 + 长表头对齐与表头单位 + 配色阈值实测）。
 
 ### 已知局限（如实写）
 
@@ -113,16 +119,17 @@ LLM 负责 Step 1–2 的审阅（任务问题、指标/分组/单位/图型是�
 2. 本地对照是复刻基线（非平台白板）；本地分不预测平台分，本地满分也不等于平台高评（第一期经验：本地满分平台可能 73）；
 3. 重复行口径：字典/材料明确声明时严格遵循；材料未声明时宽表（≥4 列）默认去重、窄表（≤3 列）默认仅标记，避免两种错误——把转写重复计入 n，或把真实重复观测误删。UCI Iris 自带 1 行完全重复观测，因此本地去重后 n=149 而非 150，已在图注与 `uncertainty` 写明并提供 `--keep-duplicates` 复跑切换；
 4. 组间散点/多面板下用整体相关可能受组间均值差异影响（Simpson 效应），图注已提示结合分组统计解读；不据此宣称因果；
-5. 本地案例只触发部分分支（cm 单位、box_strip 4 面板）；Wine 式 13 指标网格与 Concrete 式 9 变量目标相关图由本地复刻数据实测（均 9/9 复核通过），其余图型/输入形态/SQLite/中文列名/动态契约/失败分支由 `selftest.py` 24 项夹具实测，不在正式案例上声明"已验证"；
+5. 本地案例只触发部分分支（cm 单位、box_strip 4 面板）；Wine 式 13 指标网格与 Concrete 式 9 变量目标相关图由本地复刻数据实测（均 9/9 复核通过），Wine 无表头 `.data`、Iris `.data`、Concrete 长表头 `.xls` 与 SQLite 由本地原始格式实测（均 9/9），其余图型/输入形态/中文列名/动态契约/失败分支由 `selftest.py` 26 项夹具实测，不在正式案例上声明"已验证"；
 6. 若运行环境无中文字体：会回退并写入 `warnings` 与 `status=partial`，不会静默变方块；图内标签优先用字典英文标签降低该风险。
 
 ## 复现
 
 ```bash
-# 用本 Skill 从本地复刻输入一键重跑
-python scripts/run_case.py --input /path/to/input --work work --out output
+# 用本 Skill 从本地复刻输入一键重跑（评测容器把 /path/to/input 换成 /input）
+SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+python "$SKILL_DIR/scripts/run_case.py" --input /input --work /app/work --out /app/output
 # 独立复核
-python scripts/verify_figure.py --work work --out output --result output/result.json
-# 24 项夹具自测
-python scripts/selftest.py
+python "$SKILL_DIR/scripts/verify_figure.py" --work /app/work --out /app/output --result /app/output/result.json
+# 26 项夹具自测（仅改脚本后本地回归；--quiet 只输出失败与汇总）
+python "$SKILL_DIR/scripts/selftest.py" --quiet
 ```
