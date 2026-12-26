@@ -1,14 +1,15 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""按样式令牌 + 真实素材规范重绘系列图：复用输入 SVG 几何与文本，1:1 落地对象画法。
+"""按样式令牌重绘系列图：复用输入 SVG 的几何与文本，只替换视觉属性。
 
 为什么这样设计
 --------------
 平台会调用生图模型，但生图模型无法保证"逐字保留标签、节点数不变、文字可编辑"。
-因此本脚本产出**权威可编辑 SVG**：保留全部文本与元素总数、画布方向；先把颜色/
-字体/线宽统一写成令牌值，再按 asset_mapping 用 asset_library 的真实素材形状
-对指定对象做 1:1 原位替换（画法/图标真正统一，且每个替换都有 placement_report）。
-生图结果可作为视觉参考或内容守门通过后的权威候选，不覆盖内容核对。
+因此本脚本产出**权威可编辑 SVG**：原图所有元素原样保留，只把颜色/字体/线宽
+统一写成令牌值。生图结果可作为视觉参考或预览，不覆盖权威图稿。
+
+默认不改动对象形状（保护科研图语义）；仅当显式指定 --place-assets 且
+asset_mapping 提供了精确 locators 时，才调用 object_placer 做 1:1 资产落地。
 """
 from __future__ import annotations
 
@@ -120,18 +121,17 @@ def restyle_svg(text: str, cfg: dict) -> tuple[str | None, dict]:
 
 
 def same_content(before: dict, after: dict, placements: list[dict] | None = None) -> list[str]:
-    """内容保真核对：文本/元素总数/方向/文字层不可变；形状族允许按映射 1:1 等价替换。"""
     problems = []
     if before.get("texts") != after.get("texts"):
         problems.append("文本清单改变")
-    if before.get("n_elements") != after.get("n_elements"):
-        problems.append(f"元素总数改变 {before.get('n_elements')} → {after.get('n_elements')}")
-    if sum((before.get("shapes") or {}).values()) != sum((after.get("shapes") or {}).values()):
-        problems.append(f"图元总数改变 {before.get('shapes')} → {after.get('shapes')}")
     if before.get("shapes") != after.get("shapes"):
         placed = [p for p in (placements or []) if p.get("placement_mode") == "asset_vector_placed"]
         if not placed:
-            problems.append(f"形状族改变但无素材落地记录 {before.get('shapes')} → {after.get('shapes')}")
+            problems.append(f"图元计数改变 {before.get('shapes')} → {after.get('shapes')}")
+        elif sum((before.get("shapes") or {}).values()) != sum((after.get("shapes") or {}).values()):
+            problems.append("图元总数改变（1:1 落地要求总数不变）")
+    if before.get("n_elements") != after.get("n_elements"):
+        problems.append(f"元素总数改变 {before.get('n_elements')} → {after.get('n_elements')}")
     if before.get("orientation") != after.get("orientation"):
         problems.append(f"画布方向改变 {before.get('orientation')} → {after.get('orientation')}")
     if not after.get("valid") or after.get("n_text", 0) == 0:
@@ -159,7 +159,8 @@ def copy_provenance(out_dir: str, script_dir: str, style_path: str, mapping_path
     skill_root = os.path.dirname(script_dir)
     for name in ("build_series.py", "derive_style.py", "inventory_figures.py",
                  "style_guard.py", "svg_utils.py", "make_preview.py",
-                 "contract_adapter.py", "asset_resolver.py", "object_placer.py"):
+                 "contract_adapter.py", "asset_resolver.py", "object_placer.py",
+                 "analyze_task.py", "run_all.py"):
         src = os.path.join(script_dir, name)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(dest, name))
@@ -185,7 +186,9 @@ def main():
     ap.add_argument("--mapping", required=True, help="asset_mapping.json")
     ap.add_argument("--work", default="/app/work")
     ap.add_argument("--out", default="/app/output")
-    ap.add_argument("--library", help="asset_library.json 路径；缺省自动发现并写入 work/")
+    ap.add_argument("--library", help="可选 asset_library.json；缺省自动发现并写入 work/")
+    ap.add_argument("--place-assets", action="store_true",
+                    help="可选：按精确 locators 做 1:1 资产矢量落地；默认关闭以保护科研对象语义")
     a = ap.parse_args()
 
     case = json.load(open(a.case, encoding="utf-8"))
@@ -195,7 +198,6 @@ def main():
         raise SystemExit("样式配置缺 tokens，请先运行 derive_style.py")
     cp = case_paths(case, a.case)
     os.makedirs(a.work, exist_ok=True)
-    # 真实资产库：只有文本 JSON 进入输出树，不把素材 SVG/PNG 复制到 output（避免被误认作图稿）
     lib = load_json(a.library, None) if a.library else ar.discover(case, a.case)
     lib_path = os.path.join(a.work, "asset_library.json")
     with open(lib_path, "w", encoding="utf-8") as fh:
@@ -221,13 +223,15 @@ def main():
             results.append({"source": f["raw"], "ok": False, "problems": [f"读取失败: {e}"]})
             continue
         before = fingerprint(text)
-        styled_xml, meta = restyle_svg(text, cfg)
-        if styled_xml is None:
+        out_xml, meta = restyle_svg(text, cfg)
+        if out_xml is None:
             results.append({"source": f["raw"], "ok": False, "problems": [meta.get("error", "重绘失败")]})
             continue
-        placed_xml, placements = op.place_assets(styled_xml, cfg, mapping, lib, f["raw"])
-        all_placements.extend(placements)
-        after = fingerprint(placed_xml)
+        placements = []
+        if a.place_assets:
+            out_xml, placements = op.place_assets(out_xml, cfg, mapping, lib, f["raw"])
+            all_placements.extend(placements)
+        after = fingerprint(out_xml)
         problems = same_content(before, after, placements)
         if problems:
             results.append({"source": f["raw"], "ok": False, "problems": problems})
@@ -235,14 +239,14 @@ def main():
         name = os.path.basename(f["path"])
         dest = os.path.join(fig_dir, name)
         with open(dest, "w", encoding="utf-8") as fh:
-            fh.write(placed_xml)
+            fh.write(out_xml)
         results.append({"source": f["raw"], "output": os.path.relpath(dest, a.out).replace("\\", "/"),
                         "ok": True, "before": before, "after": after,
-                        "notes": meta.get("notes", []),
-                        "placements": placements})
+                        "notes": meta.get("notes", []), "placements": placements})
 
-    with open(os.path.join(audit_dir, "placement_report.json"), "w", encoding="utf-8") as fh:
-        json.dump(all_placements, fh, ensure_ascii=False, indent=2)
+    if a.place_assets:
+        with open(os.path.join(audit_dir, "placement_report.json"), "w", encoding="utf-8") as fh:
+            json.dump(all_placements, fh, ensure_ascii=False, indent=2)
     after_inv = {"source": "build_series", "figures": [
         {"path": r.get("source"), **r.get("after", fingerprint(""))} for r in results if r.get("ok")]}
     with open(os.path.join(a.work, "inventory_after.json"), "w", encoding="utf-8") as fh:
@@ -252,10 +256,11 @@ def main():
         "style_config_version": cfg.get("config_version"),
         "mapping_version": mapping.get("mapping_version"),
         "asset_library_count": len(lib.get("assets") or {}),
+        "asset_placement_enabled": bool(a.place_assets),
         "mapping_unreviewed": [e.get("object") for e in mapping_entries(mapping)
                                if e.get("status") != "reviewed"],
         "figures": results,
-        "generated_by": "scripts/build_series.py (token restyle + 1:1 asset-grounded object placement)",
+        "generated_by": "scripts/build_series.py (vector-preserving token restyle)",
         "image_model": "see work/generation_record.json; vector path does not require an image model",
     }
     with open(os.path.join(audit_dir, "build_report.json"), "w", encoding="utf-8") as fh:
@@ -264,8 +269,8 @@ def main():
     shutil.copy2(lib_path, os.path.join(a.out, "provenance", "asset_library.json"))
 
     ok = sum(1 for r in results if r["ok"])
-    placed = sum(1 for p in all_placements if p.get("placement_mode") == "asset_vector_placed")
-    print(f"重绘完成：{ok}/{len(results)} 张通过内容保留核对；素材矢量落地 {placed} 处；配置版本 {cfg.get('config_version')}")
+    print(f"重绘完成：{ok}/{len(results)} 张通过内容保留核对；配置版本 {cfg.get('config_version')}；"
+          f"资产落地={'启用' if a.place_assets else '默认关闭（保内容）'}")
     for r in results:
         if not r["ok"]:
             print("  未通过:", r["source"], "→", "; ".join(r["problems"]))
