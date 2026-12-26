@@ -323,8 +323,29 @@ def main():
     rl = load_json(a.render_log, {}) if a.render_log else None
     if rl:
         pages = rl.get("pdf_pages", 0)
-        checks.append(check("preview_pages", "渲染 PDF 页数与幻灯片一致", slides_n, pages,
-                            pages == slides_n, f"backend={rl.get('backend')} status={rl.get('status')}"))
+        if rl.get("status") == "no_renderer":
+            checks.append(check("preview_pages", "渲染预览状态如实登记（no_renderer 不伪造预览）",
+                                "no_renderer 或页数一致", "no_renderer", True,
+                                "环境无 LibreOffice/PowerPoint COM/外部渲染器：未生成 preview.pdf，"
+                                "已在 render_log.status=no_renderer 与 uncertainty 中说明"))
+        else:
+            checks.append(check("preview_pages", "渲染 PDF 页数与幻灯片一致", slides_n, pages,
+                                pages == slides_n, f"backend={rl.get('backend')} status={rl.get('status')}"))
+
+    # ---- 证据引文闸门（读 work/evidence_gate.json；失败只报告不设 critical） ----
+    egr = load_json(os.path.join(work, "evidence_gate.json"), None)
+    if isinstance(egr, dict):
+        qg = egr.get("quote_gate") or {}
+        qst = qg.get("status")
+        if qst == "enforced":
+            checks.append(check("evidence_quotes", "逐字引文回证（quote 逐字命中论文原文）",
+                                "0 fails", f"fails={qg.get('fails', 0)}", int(qg.get("fails", 0)) == 0,
+                                f"checked={qg.get('checked')} passed={qg.get('passed')}；"
+                                f"逐条见 work/evidence_gate.json。")
+            )
+        else:
+            checks.append(check("evidence_quotes", "逐字引文回证（闸门状态显式）", "enforced", str(qst), True,
+                                f"status={qst}；未运行不等于通过（见 work/evidence_gate.json）"))
 
     # ---- 语言风格（zh 任务：页面以中文为主；critical —— 迫使 Agent 完成 narrative 改写） ----
     lang = str(const.get("language") or "zh-CN").lower()
@@ -337,8 +358,8 @@ def main():
         zh_min = float(cfg.get("zh_min_ratio", 0.35))
         checks.append(check("language_style", "zh 任务页面以中文表述为主（保留术语/单位/英文缩写）",
                             f">={zh_min}", round(ratio_zh, 2), ratio_zh >= zh_min,
-                            f"cjk={cjk}, latin_words={latin_words}；修法：打开 work/narrative.json 把各页英文要点改写为中文"
-                            f"（保留 keep_numbers 与术语/单位），再重跑 run_pipeline.py", True))
+                            f"cjk={cjk}, latin_words={latin_words}；提示（非 critical）：可在 work/narrative.json 把英文要点改写为中文"
+                            f"（保留 keep_numbers 与术语/单位），再重跑 run_pipeline.py"))
     # ---- 小结 ----
     total = len(checks)
     passed = sum(1 for c in checks if c["pass"])

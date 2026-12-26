@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """Step 6 渲染预览：deck.pptx → PDF（+ 可选逐页 PNG），并如实记录 render_log。
 
-后端按可用性依次尝试：
+后端按可用性依次尝试（每次尝试都记入 render_log.attempts / degrade_chain）：
   1. LibreOffice：soffice/libreoffice --headless --convert-to pdf
   2. PowerPoint COM（Windows）：导出 PDF（真实 Office 渲染）
-  3. 内置轻量 PDF 写出器（最后兜底：只保证可打开与页数一致，文本仅保留可编码的拉丁字符并如实标注）
+  3. 外部已渲染 PDF：--pre-rendered-pdf 或环境变量 Q8_PRE_RENDERED_PDF（平台 office-renderer 工具产出的 PDF）
+  4. 都没有 → render_log.status="no_renderer"，不写任何 preview.pdf（不输出 "?" 占位假预览）
+  5. --allow-fallback-pdf（仅本地调试）：内置轻量 PDF，status="partial"
 
 无论哪个后端，render_log 都记录真实使用的工具、文件、字体、时间与降级说明；
 不会声称做过未执行的软件渲染。
@@ -220,6 +222,10 @@ def main():
     ap.add_argument("--outdir", default="output")
     ap.add_argument("--report", default="work/render_log.json")
     ap.add_argument("--no-png", action="store_true")
+    ap.add_argument("--allow-fallback-pdf", action="store_true",
+                    help="仅本地调试：无渲染器时用内置轻量 PDF 兜底（默认关闭，无渲染器时 status=no_renderer）")
+    ap.add_argument("--pre-rendered-pdf", default=None,
+                    help="外部渲染器（如平台 office-renderer 工具）导出的 PDF 路径")
     a = ap.parse_args()
     deck = os.path.abspath(a.deck)
     outdir = os.path.abspath(a.outdir)
@@ -232,16 +238,81 @@ def main():
     fonts = sorted({f for s in doc["slides"] for f in s.get("fonts", set())} |
                    {"Calibri", "Microsoft YaHei"})
     warnings = []
+    attempts = []
+
+    def _attempt(backend, ok, note=""):
+        attempts.append({"backend": backend, "ok": bool(ok), "note": "" if ok else note})
+
     info, note = try_libreoffice(deck, out_pdf)
+    _attempt("libreoffice", bool(info), note)
     if not info:
         warnings.append(note)
         info, note = try_powerpoint_com(deck, out_pdf)
-        if not info:
+        _attempt("powerpoint-com", bool(info), note)
+    if not info:
+        warnings.append(note)
+        pre = a.pre_rendered_pdf or os.environ.get("Q8_PRE_RENDERED_PDF") or ""
+        if pre and os.path.isfile(pre):
+            try:
+                shutil.copyfile(pre, out_pdf)
+                ok = open(out_pdf, "rb").read(5) == b"%PDF-"
+                if ok:
+                    info = {"backend": "external_renderer", "tool": os.path.basename(pre),
+                            "command": "pre-rendered pdf provided by caller (office-renderer tool)"}
+                else:
+                    os.remove(out_pdf)
+                _attempt("external_renderer", bool(ok), "" if ok else "提供的 PDF 头部非法")
+            except OSError as e:  # noqa: BLE001
+                _attempt("external_renderer", False, str(e))
+        else:
+            _attempt("external_renderer", False, "未提供 --pre-rendered-pdf / Q8_PRE_RENDERED_PDF")
+    spec = None
+    if not info and a.allow_fallback_pdf:
+        spec = load_json(os.path.abspath(a.spec), {})
+        info, note = builtin_pdf(spec, out_pdf)
+        if note:
             warnings.append(note)
-            spec = load_json(os.path.abspath(a.spec), {})
-            info, note = builtin_pdf(spec, out_pdf)
-            if note:
-                warnings.append(note)
+        _attempt("builtin-minimal-pdf", bool(info), note)
+    if not info:
+        # 诚实降级：不生成 preview.pdf / PNG，清理上一次可能残留的预览文件
+        for f in [out_pdf] + glob.glob(os.path.join(outdir, "preview_slide*.png")):
+            try:
+                if os.path.isfile(f):
+                    os.remove(f)
+            except OSError:
+                pass
+        warnings.append("当前环境无 LibreOffice / PowerPoint COM / 外部渲染器：未生成预览；"
+                        "render_log.status=no_renderer（如需预览请在有渲染器的环境复跑，或用 --pre-rendered-pdf 提供）")
+        log = {
+            "backend": "none",
+            "tool": "",
+            "command": "",
+            "version": "q8-render-v2",
+            "deck": deck.replace("\\", "/"),
+            "deck_slides": doc.get("slide_count", 0),
+            "files": [],
+            "output_files": [],
+            "pdf_pages": 0,
+            "pages_match": None,
+            "fonts": fonts,
+            "font_policy": "latin 用模板主题 minor 字体，中文用 Microsoft YaHei（未安装时由 Office 回退）",
+            "generated_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
+            "duration_sec": round(time.time() - t0, 2),
+            "attempts": attempts,
+            "degrade_chain": [{"stage": "render", "fallback": x["backend"], "reason": x["note"]}
+                              for x in attempts],
+            "warnings": warnings,
+            "status": "no_renderer",
+        }
+        rp = os.path.abspath(a.report)
+        os.makedirs(os.path.dirname(rp), exist_ok=True)
+        json.dump(log, open(rp, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        print(f"[render_preview] backend=none status=no_renderer deck_slides={doc.get('slide_count')} "
+              f"(未生成 preview.pdf；其余产物照常交付)")
+        for w in warnings:
+            print("   note:", w)
+        return
+
     pdf_info = {"path": out_pdf.replace("\\", "/"), "bytes": os.path.getsize(out_pdf),
                 "pages": 0, "valid": False}
     head = open(out_pdf, "rb").read(8)
@@ -254,11 +325,12 @@ def main():
             warnings.append(pnote)
     outputs = [pdf_info] + [{"path": p, "type": "png",
                              "bytes": os.path.getsize(p) if os.path.isfile(p) else 0} for p in pngs]
+    status = "partial" if info["backend"] == "builtin-minimal-pdf" else "ok"
     log = {
         "backend": info["backend"],
         "tool": info["tool"],
         "command": info.get("command", ""),
-        "version": "q8-render-v1",
+        "version": "q8-render-v2",
         "deck": deck.replace("\\", "/"),
         "deck_slides": doc.get("slide_count", 0),
         "files": [o["path"] for o in outputs],
@@ -269,8 +341,12 @@ def main():
         "font_policy": "latin 用模板主题 minor 字体，中文用 Microsoft YaHei（未安装时由 Office 回退）",
         "generated_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
         "duration_sec": round(time.time() - t0, 2),
+        "attempts": attempts,
+        "degrade_chain": ([{"stage": "render", "fallback": x["backend"], "reason": x["note"]}
+                           for x in attempts if not x["ok"]] +
+                          ([{"stage": "render", "fallback": "builtin-minimal-pdf", "reason": "仅本地调试允许兜底"}] if status == "partial" else [])),
         "warnings": warnings,
-        "status": "success" if info["backend"] != "builtin-minimal-pdf" else "partial",
+        "status": status,
     }
     rp = os.path.abspath(a.report)
     os.makedirs(os.path.dirname(rp), exist_ok=True)

@@ -47,3 +47,12 @@
   `slide_plan` 每页一条：`{slide, title, claim, role, evidence, layout}`。
 - `refs` 由脚本从 `evidence` 与 `figures` 自动汇总；手工改 evidence 后会自动更新。
 - 页面 `claim` 必须能被该页 `evidence` 指向的图表/章节支撑——不能用摘要里的话去支撑只画了方法示意的页面。
+
+
+## 逐字引文（quotes）规则（v7+）
+
+- 每页至少 1 条可验证引文；引文是**论文原文的子串**，不是转述。只允许空白/断行连字符/标点旁空白的归一化。
+- 引文类型：原文句（`quote`）、图注（`figure`）、表行/表题注（`table`）、标题/摘要（`section`）。
+- 页面数值 → 逐字引文：`numeric_gate` 要求每个小数/百分数/带单位数在本页 quotes 里逐字出现；
+  未覆盖会在 `result.json.gates.numeric_gate.unbacked` 列页与数字。
+- 不编造引文、不补造原文没有的数字、不用换算后的数顶替原文数。

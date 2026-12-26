@@ -62,6 +62,6 @@
 写 notes 时避免与页面相同的措辞堆叠（数字最多出现 1 次且只在必要时）；`check_deck.py` 用 Jaccard<0.55 校验。
 
 
-## 落地写法
+## 与证据闸门的关系
 
-把本文件的角色提示落到 `work/narrative.json`（每页 title/claim/bullets/notes）时，逐字段写法、好/差对照与常见错误见 `narrative_writing.md`。
+改写要点时保留 `keep_numbers` 与 `quotes`（只读）；数值必须与同页逐字引文一致，见 `evidence_and_gates.md` 与 `narrative_writing.md`。

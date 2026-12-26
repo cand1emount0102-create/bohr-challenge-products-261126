@@ -261,6 +261,22 @@ def main():
             backup_spec = load_json(bak, {}) or {}
         max_b = int(cfg.get("max_bullets_per_slide", 4))
         hit = apply_to_slides(spec, nar, cfg, max_b, warn)
+        # 改写可能带入论文原文里其他句子的数值：这些数字真实存在，但不在草稿挑选的引文里。
+        # 对“论文原文里找得到”的页面数字，自动补一条原文逐字上下文引文（找不到的留给闸门报 unbacked，绝不编造）。
+        added_quotes = 0
+        try:
+            import draft_spec as _ds
+            import evidence_gate as _eg
+            pages_data = load_json(os.path.join(work, "paper_pages.json"), {}) or {}
+            pages_norm = [_eg.normalize_quote(p) for p in (pages_data.get("pages") or [])]
+            for sl in spec.get("slides") or []:
+                before = len(sl.get("quotes") or [])
+                _ds._augment_numeric_quotes(sl, pages_norm)
+                added_quotes += max(0, len(sl.get("quotes") or []) - before)
+            if added_quotes:
+                notes.append(f"为改写后仍可在论文原文逐字命中的数字补充上下文引文 {added_quotes} 条")
+        except Exception as e:  # noqa: BLE001
+            warn.append(f"补充上下文引文失败（不影响主流程，evidence_gate 会如实报告）: {e}")
         spec.setdefault("meta", {})["narrative_applied"] = {
             "at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
             "slides_filled": hit,

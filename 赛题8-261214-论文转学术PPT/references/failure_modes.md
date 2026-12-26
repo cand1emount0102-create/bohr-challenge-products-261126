@@ -1,31 +1,37 @@
-# 异常场景处置与诊断命令
+# 失败模式与诊断（failure_modes）
 
-| 场景 | 现象/检测 | 处置 |
+每个异常都要有处置：不沉默、不伪造、如实写进 `uncertainty` / `degrade_chain`。
+先看 `result.json` → `gates` / `render` / `degrade_chain` / `uncertainty`，再按下面定位。
+
+| 情况 | 现象/判定 | 处置 |
 |-|-|-|
-| PDF 加密 | `pdftotext` 报错/输出空 | 尝试 PyMuPDF/pypdf；仍失败 → `status=partial`，uncertainty 写 `encrypted_pdf`，不编造正文 |
-| 扫描件/无文字层 | `paper_pages.json` 每页字符极少（<100/页） | 记 `ocr_needed`；若装了 OCR 工具可先 OCR 再运行 `analyze_paper.py`，否则 partial 交付 |
-| 论文是双栏/多栏 | 标题/章节识别乱序、章节文本串行 | 检查 `paper_analysis.json.sections`；在 `narrative.json`/`deck_spec.json` 手工修正要点与 evidence，写 uncertainty |
-| 图片为矢量/未嵌入 | `pdfimages -list` 该页无 `image` 行 | `extract_figures.py` 记"未找到可用插图"；页面保留文字引用，不伪造图片 |
-| 题注与位图数不一致 | `figures_map.warnings` 有"不一致" | 采用 `pdfimages-order` 结果并在 uncertainty 标注"编号按顺序配对，已人工核对题注"；不确定则只留文字引用 |
-| 图表编号与文件名错位 | 图页图文不符 | 以 PDF 页序/题注为准；不按 `figN_*.png` 猜；核对 `figures_map.json` 的 `page` 与 `caption` |
-| 模板无所需版式 | `build_report.warnings` 提示回退 | 回退 `Title and Content`/`Title Slide`，不改母版；如无标题占位符版式，仍优先用带 `title` 占位符的版式 |
-| 模板缺 notesMaster | 模板包无 `ppt/notesMasters` | `build_deck.py` 复制内置 `assets/notes_master.json`（内含 notesMaster XML 字符串） 并建独立 `theme2.xml`（否则 PowerPoint 会报修复） |
-| 标题过长 | `check_deck.font_title` / 预览标题挤占正文 | 标题自动 30→28→26pt（允许 2 行）；仍长则精简标题（保 `Fig. N` 与关键词） |
-| 正文溢出 | `build_report.warnings` 有"可能溢出" | 删字/拆页/减条数；字号最低 `min_body_pt`（默认 16pt），不静默缩到更小 |
-| 页数超限 | `check_deck.slide_count` 失败 | 先删 `data_summary`（数值并入结论页）→ 删 `schematic` → 合并相邻结果页；记录在 draft warnings |
-| 字体缺失/替换 | 渲染预览字形回退 | 拉丁用模板主题 minor、中文 Microsoft YaHei；`render_log.fonts` 记录；不声称嵌入字体 |
-| LibreOffice 缺失 | `render_preview` 提示"未找到 soffice" | 自动尝试 PowerPoint COM；再不行用内置兜底 PDF 并置 `render_log.status=partial` |
-| PowerPoint COM 失败 | `render_log.warnings` 有 COM 错误 | 检查路径是否含非 ASCII（脚本会复制到临时 ASCII 目录）；重试一次；仍失败走兜底 |
-| 渲染页数≠幻灯片 | `check_deck.preview_pages` 失败 | 检查是否模板残留旧页（build 已移除），重渲染；不得改 render_log 页数 |
-| 契约字段缺失/未知 | `_contract_report.json.missing/defaulted_by_type` 非空 | 未识别字段按类型占位并 `status=partial`；能映射的字段在 values 里补真实值后重跑 finalize |
-| 关键数值缺失 | `check_deck.key_numbers` 失败列缺值 | 在 `paper_analysis.json` 找该值原句与所在页，补成对应页要点或加 `data_summary`；不凭记忆补数 |
-| 引用不存在 | `check_deck.refs_valid` 报 fabricated | 删除/更正编号；以 `paper_analysis.figures/tables` 为准 |
-| 图表引用覆盖偏低 | `check_deck.refs_coverage` < 0.8（非 critical） | 页数允许时把被裁掉的图表补回某页要点；页数受限时在 uncertainty 说明 |
-| 备注复述页面 | `check_deck.notes_separation` 列页号 | 改写为"讲法"（过渡/强调/追问），参考 `narrative_arc.md` 与 `narrative_writing.md` |
-| 页面仍为英文/夹生（zh 任务） | `check_deck.language_style` critical fail | 改写 `work/narrative.json` 对应页为中文（保留术语/单位/数值），重跑 `run_pipeline.py` |
-| 改写后丢了数值 | `narrative_report.json.missing_key_numbers` / `dropped_numbers` | 按 `keep_numbers` 补回对应页；再跑 `apply_narrative.py`/`run_pipeline.py` |
-| 示意图页缺限定词 | `check_deck.schematic_qualified` | 在该页标题/要点加"示意图（非实验数据/不按比例）" |
-| 无模板文件 | `01_inputs.template=""` | 用默认 16:9（`build_deck` 需要模板；可从内置最小模板或参考 `assets` 说明创建，记录在 uncertainty） |
+| 缺 poppler / 无 `pdftotext` | `01_inputs.paper_extract.backend` 不是 `pdftotext-layout` | 自动走 PyMuPDF → pypdf；仍不行用 `--paper-text input/paper.txt`；backend 如实记录 |
+| 扫描件/无文字层 | `paper_pages.pages` 为空，warnings 含 `ocr_needed` | 不编造正文；先 OCR 再 `--paper-text`；否则交付 partial 并写 uncertainty |
+| 缺图 / 矢量化插图 | `figures_map.figures[].file` 为空，warnings 列出 | 页面只保留 `Fig. N` 文字引用，不伪造图片；`degrade_chain` 记 figures 降级 |
+| 抽图方法降级 | `figures_map.method` 非 `pdfimages`/`pymupdf`（如 `figures_dir_fuzzy`） | 人工核对 `figures_map` 的配对；确实错配则修正 `figures_map` 或 spec 的 `figures[].path` |
+| 图表编号与文件名不一致 | 论文题注与素材名不同 | 一律以 PDF 题注页序为准；不按素材文件名猜 |
+| 模板缺版式/占位符不足 | `template_fit.per_slide[].match=false` 或 `build_report.warnings` | 回退 `Title and Content`；不要新建母版；在 uncertainty 说明 |
+| 模板缺失 | `01_inputs.template` 为空，template_inherit fail | 如实标 partial；用显式 `--template` 重跑 |
+| 页数超限 | draft warnings 含裁剪 | 裁备查页 → 示意图页 → 合并相邻结果页；保主线；不要缩字号硬塞 |
+| 长标题/正文溢出 | `check_deck` 的 `no_overflow`/`font_*` fail | 删字或拆页；正文不得低于 `min_body_pt` |
+| 备注复述页面 | `notes_separation` 列复述页 | 改写 `narrative.json.notes` 为"过渡+强调+可能追问"（见 `narrative_writing.md`） |
+| 页面仍为英文（zh 任务） | `language_style` 非 critical 提示（`ratio_zh<0.35`） | 改写 `narrative.json` 对应页为中文（保留术语/单位/数值）后重跑 |
+| 关键数值缺失 | `key_numbers` critical fail，`detail` 列缺值 | 从 `paper_analysis.json` 原句回溯补回对应页；不凭印象补数 |
+| 页面出现可疑数字 | `no_suspicious_numbers` 非 critical | 检查是否换算/取整/编造；论文里没有的数删掉 |
+| 引文未逐字命中 | `evidence_gate.quote_gate.fail_items` 或 `fails>0` | 以 `paper_pages.json` 原文替换；无法逐字核对就删该句；不把改写当引文 |
+| 数值未回证 | `gates.numeric_gate.unbacked={"7":["4.2"]}` | 原文本有该数 → `apply_narrative` 已自动补上下文引文；手动改 spec 则需自己给该页加 `quotes`；原文没有 → 删数 |
+| 引文/数值闸门 skipped | `gates.*.status=skipped_not_provided` | 说明 spec 没带 `quotes`：重跑 `draft_spec`（`--redraft`，会保留旧 spec 备份）再合并改写 |
+| 闸门 unreadable | 论文文本为空 | 先解决文本提取（见前两行）；闸门没跑不能算通过 |
+| 无渲染器 | `render.status=no_renderer`、无 `preview.pdf` | 诚实登记，不伪造预览；有外部渲染器用 `--pre-rendered-pdf`；其余产物照常交付 |
+| 渲染失败 | `render_log.attempts` 有 `ok=false` 项 | 保留 deck；`degrade_chain` 已登记；在装有 Office/LibreOffice 的环境复跑 |
+| 契约字段缺失/未知 | `_contract_report.json.missing/defaulted_by_type` 非空 | 按类型占位并把 `status=partial`；在 uncertainty 列明；不要改字段名 |
+| 契约字段类型不同 | 例如 `speaker_notes` 为 array、`rendered_previews` 为 string | `finalize_result` 按声明类型自动转形（不手写死形状） |
+| 跨案例串稿 | 已有 `deck_spec.json` 的 case_id 与当前不一致 | `run_pipeline` 自动备份并重新起草；确认 `work/` 用的是本案例输入 |
+| 双栏/多栏论文乱序 | `paper_analysis.sections` 行序错乱 | 在 `narrative.json` 修正标题/要点；数值与定位仍以原文为准；uncertainty 记明 |
 
-诊断顺序：`work/01_inputs.json → 02_template.json → paper_analysis.json → figures_map.json → deck_spec.json →
-build_report.json → render_log.json → verification.json → result.json`。
+## 诊断命令速查
+```bash
+python -c "import json;d=json.load(open('work/evidence_gate.json'));print(d['summary'])"
+python -c "import json;d=json.load(open('work/verification.json'));print(d['summary']);[print(c['id'],c['detail']) for c in d['checks'] if not c['pass']]"
+python -c "import json;d=json.load(open('output/result.json'));print(d['status'],d['render']['status'],d['gates'])"
+```

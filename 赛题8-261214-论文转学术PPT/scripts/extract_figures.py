@@ -107,6 +107,70 @@ def extract_pdfimages(paper, figures, work):
     return res, "; ".join(warns)
 
 
+def extract_pymupdf(paper, figures, work):
+    """PyMuPDF 抽嵌入图（三档之一；不可用时返回空）。按图在页面上的位置（上→下、左→右）排序配对题注。"""
+    try:
+        import fitz  # type: ignore
+    except Exception:
+        return {}, "pymupdf 不可用"
+    try:
+        doc = fitz.open(paper)
+    except Exception as e:  # noqa: BLE001
+        return {}, f"pymupdf 打开失败: {e}"
+    caps_by_page = {}
+    for f in figures:
+        caps_by_page.setdefault(int(f["page"]), []).append(f)
+    res, warns = {}, []
+    img_dir = os.path.join(work, "_imgs")
+    os.makedirs(img_dir, exist_ok=True)
+    try:
+        for page, caps in caps_by_page.items():
+            if page < 1 or page > len(doc):
+                continue
+            pg = doc[page - 1]
+            infos = []
+            for item in pg.get_images(full=True):
+                xref = item[0]
+                try:
+                    rects = pg.get_image_rects(xref)
+                except Exception:
+                    rects = []
+                if not rects:
+                    continue
+                r = max(rects, key=lambda x: (x.x1 - x.x0) * (x.y1 - x.y0))
+                w, h = (r.x1 - r.x0), (r.y1 - r.y0)
+                if w < 40 or h < 40:
+                    continue
+                infos.append({"xref": xref, "w": w, "h": h, "y0": r.y0, "x0": r.x0})
+            if not infos:
+                warns.append(f"p{page} 有题注但 PyMuPDF 未找到嵌入图（可能是矢量图）")
+                continue
+            infos.sort(key=lambda z: (round(z["y0"] / 30), z["x0"]))
+            caps_sorted = sorted(caps, key=lambda x: x["number"])
+            for i, info in enumerate(infos):
+                try:
+                    data = doc.extract_image(info["xref"])
+                except Exception:
+                    continue
+                ext = data.get("ext", "png")
+                dst = os.path.join(img_dir, f"mu_p{page}_{i}.{ext}")
+                with open(dst, "wb") as fh:
+                    fh.write(data["image"])
+                if len(caps_sorted) == 1:
+                    if info["w"] * info["h"] >= max(z["w"] * z["h"] for z in infos):
+                        res[caps_sorted[0]["ref"]] = {"file": dst, "page": page, "method": "pymupdf"}
+                elif len(caps_sorted) == len(infos):
+                    res[caps_sorted[i]["ref"]] = {"file": dst, "page": page, "method": "pymupdf"}
+                elif i < len(caps_sorted):
+                    res[caps_sorted[i]["ref"]] = {"file": dst, "page": page, "method": "pymupdf-order"}
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return res, "; ".join(warns)
+
+
 SYN = {
     "schematic": ("schematic", "scheme", "illustration", "synthesis", "fig1"),
     "structure": ("structure", "exafs", "xps", "xrd", "sem", "tem", "spectr", "fig2"),
@@ -170,19 +234,37 @@ def main():
     os.makedirs(outdir, exist_ok=True)
     warnings = []
     found, method = {}, "none"
-    if paper.lower().endswith(".pdf") and shutil.which("pdfimages") and figures:
-        found, note = extract_pdfimages(paper, figures, work)
-        method = "pdfimages"
-        if note:
-            warnings.append(note)
-        if len(found) < max(1, len(figures) // 2):
-            warnings.append("pdfimages 对齐率不足一半，尝试 figures_dir 兜底补齐")
+    chain = []
+    if paper.lower().endswith(".pdf") and figures:
+        # 档 1：PyMuPDF 抽嵌入图（若环境安装了 fitz）
+        mu, mnote = extract_pymupdf(paper, figures, work)
+        if mu:
+            found.update(mu)
+            method = "pymupdf"
+            chain.append("pymupdf")
+        elif mnote and "不可用" not in mnote:
+            warnings.append(mnote)
+        # 档 2：pdfimages（poppler）
+        if len(found) < max(1, len(figures) // 2) and shutil.which("pdfimages"):
+            remaining = [f for f in figures if f["ref"] not in found] or figures
+            f2, note = extract_pdfimages(paper, remaining, work)
+            if f2:
+                found.update(f2)
+                method = "pymupdf+pdfimages" if method != "none" else "pdfimages"
+                chain.append("pdfimages")
+            if note:
+                warnings.append(note)
+        # 档 3：figures_dir 文件名模糊匹配
+        if len(found) < max(1, len(figures) // 2) and figdir:
+            warnings.append("嵌入图对齐率不足一半，尝试 figures_dir 兜底补齐")
             fb, fnote = fuzzy_match([f for f in figures if f["ref"] not in found], figdir)
             for k, v in fb.items():
                 found[k] = v
+            if fb:
+                method = (method + "+figures_dir") if method != "none" else "figures_dir_fuzzy"
+                chain.append("figures_dir_fuzzy")
             if fnote:
                 warnings.append(fnote)
-            method = "pdfimages+figures_dir" if found else "figures_dir"
     else:
         if figures:
             found, fnote = fuzzy_match(figures, figdir)
@@ -211,8 +293,9 @@ def main():
         else:
             warnings.append(f"{f['ref']} 未找到可用插图（将在幻灯片中以文字引用替代）")
         out.append(rec)
-    mapping = {"method": method, "pdfimages": bool(shutil.which("pdfimages")), "figures": out,
-               "warnings": warnings}
+    mapping = {"method": method, "pdfimages": bool(shutil.which("pdfimages")),
+               "pymupdf": bool(found and any(v.get("method", "").startswith("pymupdf") for v in found.values())),
+               "chain": chain, "figures": out, "warnings": warnings}
     json.dump(mapping, open(os.path.join(work, "figures_map.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
     print(f"[extract_figures] method={method} matched={sum(1 for r in out if r['file'])}/{len(out)}")

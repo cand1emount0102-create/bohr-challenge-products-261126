@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """Step 1 读取真实输入：case.json / task.md / 论文 / 模板。
 
+论文文本来源（按优先级，逐级降级并如实记录 backend）：
+  1. --paper-text/--paper-text 或 case.inputs.paper_text 指定的纯文本（平台文本工具/OCR 结果可直接喂入）
+  2. PDF：pdftotext -layout（版式保留最好）→ PyMuPDF(fitz) → pypdf → pdftotext 纯文本
+  3. LaTeX 源码 / txt / md / docx
+  4. 提取失败时回扫输入目录里的长 txt 作为兜底（写 warning，不冒充正常提取）
+
 产出（写入 --work 目录）：
   00_contract.json    output_contract 字段清单与来源（运行时决定，不写死）
   01_inputs.json      定位到的输入文件、约束、可用工具探测
@@ -77,6 +83,25 @@ def _run(cmd, timeout=90):
         return r.returncode, out, err
     except Exception as e:  # noqa: BLE001
         return -1, "", str(e)
+
+
+def load_text_file(path):
+    """读取代理/平台工具提供的论文纯文本：支持 \f 分页或 === PAGE N === 分隔；否则整篇一页。"""
+    raw = open(path, encoding="utf-8", errors="replace").read()
+    if "\f" in raw:
+        pages = raw.split("\f")
+    else:
+        parts = re.split(r"\n?=+\s*PAGE\s+\d+\s*=+\n?", raw)
+        if len(parts) > 1:
+            if parts and not parts[0].strip():
+                parts = parts[1:]
+            pages = parts
+        else:
+            pages = [raw]
+    pages = [p.strip("\n") for p in pages]
+    if pages and not pages[-1].strip():
+        pages = pages[:-1]
+    return pages, "provided_text"
 
 
 def extract_pages(path, tools):
@@ -227,6 +252,8 @@ def main():
     ap.add_argument("--paper", default=None, help="显式指定论文路径")
     ap.add_argument("--template", default=None, help="显式指定模板 pptx 路径")
     ap.add_argument("--figures-dir", default=None, help="显式指定插图目录")
+    ap.add_argument("--paper-text", default=None,
+                    help="显式指定论文纯文本文件（平台文本工具/OCR 输出；按 \\f 或 === PAGE N === 分页）")
     a = ap.parse_args()
 
     work = os.path.abspath(a.work)
@@ -323,14 +350,53 @@ def main():
 
     # ---- 论文文本 ----
     pages, backend, note = [], "failed", ""
-    if paper and os.path.isfile(paper):
+    paper_text_src = ""
+    provided_txt = a.paper_text or resolve_path(
+        (inp.get("paper_text") or inp.get("text_file") or inp.get("paper_txt")), bases)
+    if provided_txt and os.path.isfile(provided_txt):
+        try:
+            pages, backend = load_text_file(provided_txt)
+            note = f"使用提供的论文纯文本: {os.path.basename(provided_txt)}"
+            paper_text_src = os.path.abspath(provided_txt)
+            tools["provided_text"] = True
+        except OSError as e:  # noqa: BLE001
+            warnings.append(f"读取 --paper-text 失败: {e}")
+    elif paper and os.path.isfile(paper):
         pages, backend, note = extract_pages(paper, tools)
         if backend == "failed":
             warnings.append(f"论文文本提取失败: {note}")
     else:
         warnings.append("未找到论文文件（pdf/tex/txt）")
+    if not [p for p in pages if p.strip()]:
+        # 兜底：输入目录里的长 txt（排除 task.md / README）
+        cands = []
+        for root in (input_dir, os.path.dirname(paper) if paper else ""):
+            if not root or not os.path.isdir(root):
+                continue
+            for f in sorted(os.listdir(root)):
+                if not f.lower().endswith(".txt"):
+                    continue
+                if f.lower() in ("task.md", "readme.txt", "requirements.txt"):
+                    continue
+                fp = os.path.join(root, f)
+                try:
+                    if os.path.getsize(fp) >= 800:
+                        cands.append(fp)
+                except OSError:
+                    pass
+        if cands:
+            try:
+                pages, backend2 = load_text_file(cands[0])
+                if [p for p in pages if p.strip()]:
+                    backend = backend2 + "_fallback"
+                    note = f"PDF 提取不可用，改用输入目录文本 {os.path.basename(cands[0])}"
+                    paper_text_src = os.path.abspath(cands[0])
+                    warnings.append(note)
+            except OSError:
+                pass
     write_json(os.path.join(work, "paper_pages.json"),
-               {"path": paper or "", "backend": backend, "note": note, "pages": pages})
+               {"path": paper or "", "text_source": paper_text_src, "backend": backend,
+                "note": note, "pages": pages})
     with open(os.path.join(work, "paper.txt"), "w", encoding="utf-8") as f:
         for i, p in enumerate(pages, 1):
             f.write(f"\n=== PAGE {i} ===\n{p}\n")
@@ -350,6 +416,7 @@ def main():
         "contract_fields": contract_names,
         "constraints": constraints,
         "paper_extract": {"backend": backend, "pages": len(pages), "note": note,
+                          "text_source": paper_text_src,
                           "chars": sum(len(p) for p in pages)},
         "template_info": {"available": bool(tpl_info.get("available")),
                           "by": os.path.basename(template) if template else "",

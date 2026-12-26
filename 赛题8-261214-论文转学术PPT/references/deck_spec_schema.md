@@ -1,9 +1,7 @@
 # deck_spec.json 字段与改写规则
 
 `deck_spec.json` 是"论文 → 幻灯片"的唯一内容输入，位于 `work/deck_spec.json`。`draft_spec.py` 生成草稿，
-Agent 通过 `work/narrative.json` 改写（只填 title/claim/bullets/notes，`apply_narrative.py` 合并回 spec）后由 `build_deck.py` 读取；
-也可直接编辑 `deck_spec.json`（改页数/加页/改 role/figure 时必须走这里）。
-结构示意见 `assets/evidence_schema.json`，最小示例见 `assets/example_spec.json`，改写写法见 `narrative_writing.md`。
+**Agent 审阅改写后** 由 `build_deck.py` 读取。结构示意见 `assets/evidence_schema.json`，最小示例见 `assets/example_spec.json`。
 
 ## 顶层
 
@@ -20,6 +18,7 @@ Agent 通过 `work/narrative.json` 改写（只填 title/claim/bullets/notes，`
 | 字段 | 必填 | 说明 |
 |-|-|-|
 | `slide` | 是 | 1 起始页序；`build_deck.py` 按数组顺序输出 |
+| `quotes` | 草稿生成/改写只读 | 逐字引文列表：`[{type, locator, quote, page}]`；`quote` 必须逐字出现在论文原文（`evidence_gate` 校验），Agent 改写时不得修改 |
 | `role` | 建议 | `title/background/question/methods/schematic/results_structure/results_optical/results_performance/results_mechanism/results_stability/results_other/data_summary/limitations/conclusion`；写入 slide_plan 与备注模板 |
 | `layout` | 否 | 模板版式名，默认封面 `Title Slide`、内容页 `Title and Content` |
 | `title` | 是 | 一句话主张；图页建议 `Fig. N｜<结论短语>`；≤约 45 中文字，标题字号自动 30→26pt |
@@ -63,11 +62,12 @@ Agent 通过 `work/narrative.json` 改写（只填 title/claim/bullets/notes，`
 ```
 
 
-## narrative.json 与 deck_spec.json 的关系
+## quotes（逐字引文）
 
-- `narrative.json`（`apply_narrative.py --init` 生成）每页有 `slide/role/evidence/figures/keep_numbers/draft`（只读提示）
-  与 `title/claim/bullets/notes`（可写）。填写非空字段 → 覆盖 spec 对应页的字段；空字段沿用草稿。
-- 不改 `role/layout/figures/evidence/subtitle`；`bullets` 超过上限会被截到上限并告警（`data_summary`/`data_table` 上限 +1）。
-- `keep_numbers` 是草稿上屏的小数/百分数；改写后丢失会出现在 `narrative_report.json.missing_key_numbers` / `dropped_numbers`，
-  且 `check_deck.key_numbers`（critical，覆盖 1.0）会失败并让 `result.status=partial`。
-- zh 任务页面中文占比（标题+要点，`cjk/(cjk+1.6*latin_words)`）需 ≥ `zh_min_ratio`(0.35)，否则 `language_style` critical 失败。
+- `draft_spec.py` 从论文原文取**逐字句子 / 表格行 / 图表题注**挂到每页 `quotes[]`：
+  `{"type": "quote|figure|table|section", "locator": "Fig. 4, p.4 / §3.3", "quote": "原文逐字", "page": 4}`。
+- 校验口径（`evidence_gate.py`）：只归一化空白、PDF 断行连字符（`quan- tify` → `quantify`）、括号内/标点旁空白；
+  其余必须逐字一致——改写、取整、换算、换单位都判 `not_found`。
+- 页面上的每个小数/百分数/带单位数，必须在本页 `quotes` 拼文中逐字出现（`numeric_gate`）。
+- Agent 通过 `narrative.json` 改写时：`quotes` 不暴露为可写字段；`apply_narrative.py` 会为"改写后仍能在原文逐字命中"
+  的数字自动补一条上下文引文；原文里找不到的数字保持 unbacked，由闸门报告。

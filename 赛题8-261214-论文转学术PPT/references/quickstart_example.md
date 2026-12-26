@@ -30,7 +30,9 @@
 
 ```bash
 export SKILL_DIR=/skills/weekly-skill
-# 第 1 步：全链路草稿（inspect → analyze → figures → draft → narrative 工作表 → build → render → check → finalize）
+# 第 0 步：先写 result.json 骨架（契约字段齐全、status=in_progress）
+python "$SKILL_DIR/scripts/init_result.py" --case demo/case.json --out output/result.json
+# 第 1 步：全链路草稿（inspect → analyze → figures → draft → narrative 工作表 → 证据闸门 → build → render → check → gain → finalize）
 python "$SKILL_DIR/scripts/run_pipeline.py" --case demo/case.json --work work --outdir output
 # 第 2 步：打开 work/narrative.json，填写每页 title / claim / bullets / notes（中文，保留数值/单位/图号）
 #         空字段沿用草稿；也可单独验证合并结果：
@@ -88,11 +90,12 @@ python "$SKILL_DIR/scripts/run_pipeline.py" --case demo/case.json --work work --
 ```text
 output/
   deck.pptx               # 可编辑；继承模板母版/版式/主题/尺寸
-  preview.pdf / preview_slideNN.png
-  result.json             # 覆盖 output_contract 全部字段 + case_id + status + uncertainty
-  slide_plan.json  evidence_map.json  speaker_notes.md  _contract_report.json
+  preview.pdf / preview_slideNN.png   # 有渲染器时产出；无渲染器则不存在（render.status=no_renderer）
+  result.json             # 契约字段 + case_id/status/uncertainty + 证据包（deliverable/gates/template_fit/gain_evidence/render/degrade_chain/changelog）
+  slide_plan.json  evidence_map.json  speaker_notes.md  _contract_report.json  usage_notes.md  reproduce.py
 work/
-  deck_spec.json  narrative.json  narrative_report.json  verification.json
+  deck_spec.json（每页带 quotes）  narrative.json  narrative_report.json
+  evidence_gate.json  verification.json  gain_evidence.json  build_report.json  render_log.json
 ```
 
 `result.json` 片段（示例，字段名以运行时 `output_contract` 为准）：
@@ -105,10 +108,37 @@ work/
   "slide_plan": [{"slide": 1, "role": "title", "claim": "示例主张", "evidence": "Title, Abstract, p.1"}],
   "evidence_map": [{"slide": 1, "locator": "Title, Abstract, p.1", "refs": []}],
   "rendered_previews": ["preview.pdf", "preview_slide01.png"],
-  "render_log": {"backend": "libreoffice", "status": "success"},
-  "verification": {"passed": 23, "total": 23, "critical_all_pass": true}
+  "render_log": {"backend": "libreoffice", "status": "ok"},
+  "verification": {"passed": 24, "total": 24, "critical_all_pass": true},
+  "deliverable": {
+    "slides_count": 9,
+    "page_plan_summary": "封面1-背景1-方法1-结果3-局限1-结论1-备查1",
+    "slides": [{
+      "no": 4, "role": "results_performance",
+      "title": "Fig. 2｜包覆样品 600 K 后保留 82.5% 活性",
+      "claim": "包覆样品在 600 K 老化后保留 82.5% 初活性，明显高于裸样品的 41.0%",
+      "bullets": ["包覆样品老化后保留 82.5%，裸样品仅 41.0%（Fig. 2）"],
+      "figures": [{"ref": "Fig. 2", "caption": "…", "type": "data"}],
+      "notes": "这一页只讲一个对比：先给 82.5% 与 41.0% 两个数…",
+      "evidence": [{"type": "figure", "locator": "Fig. 2, p.3",
+                    "quote": "…retains 82.5% of its initial activity after 600 K aging…", "page": 3}],
+      "numeric_backed": true
+    }]
+  },
+  "gates": {
+    "quote_gate": {"status": "enforced", "checked": 14, "passed": 14, "fails": 0},
+    "numeric_gate": {"status": "enforced", "checked": 9, "backed": 9, "unbacked": {}},
+    "coverage_gate": {"status": "enforced", "slides_with_evidence": "9/9", "pass": true}
+  },
+  "template_fit": {"layout_match": "9/9", "footer_inherited": true, "theme_fonts_inherited": true,
+                   "theme_colors_inherited": true, "slide_size_inherited": true},
+  "render": {"backend": "libreoffice", "status": "ok", "pdf": "preview.pdf", "pngs": 9},
+  "degrade_chain": [],
+  "gain_evidence": {"baseline_type": "internal_proxy",
+                    "current": {"quote_verified_rate": 1.0, "numeric_backed_rate": 1.0, "manual_recheck_pages": 0}}
 }
 ```
 
-> 说明：zh 任务若尚未填写 `narrative.json`，`check_deck` 会报 `language_style` critical 失败、`result.json.status=partial`；
-> 按第 2 步改写后重跑即可转为 `success`。这是本流程唯一必须由 Agent 完成的改写步骤。
+> 说明：zh 任务首遍（未改写 narrative）`check_deck` 预期 23/24，唯一未过是 `language_style`（**非 critical 提示**），
+> `status` 仍由真实缺口决定（无缺口即 `success`）；`gates.numeric_gate.unbacked` 与 `gain_evidence.manual_recheck_pages`
+> 会提示哪些页仍需处理。按第 2 步改写后重跑，预期 24/24、`unbacked={}`。引文失败（`quote_gate.fails`）只报告不设 critical。

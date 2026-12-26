@@ -76,8 +76,9 @@
   "refs_coverage_min": 0.8,
   "zh_min_ratio": 0.35,
   "bullet_warn_chars": 95,
+  "evidence_coverage_min": 0.8,
   "narrative_hint": {
     "file": "work/narrative.json",
-    "note": "Agent 只填 title/claim/bullets/notes，空字段沿用草稿；apply_narrative.py 合并并做写前校验"
+    "note": "Agent 只填每页 title/claim/bullets/notes，空字段沿用草稿；不改数字/单位/图表编号/定位/quotes；apply_narrative.py 合并并做写前校验"
   }
 }

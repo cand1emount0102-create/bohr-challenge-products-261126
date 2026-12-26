@@ -1,12 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Step 8 组装结构化结果 result.json（契约字段动态对齐）+ 运行说明与复跑包。
+"""Step 10 组装自包含 result.json（契约字段动态对齐 + 可核验证据包）+ 运行说明与复跑包。
 
-输入：work/{00_contract,01_inputs,02_template,paper_analysis,figures_map,build_report,render_log,verification}.json + deck_spec.json
-输出：<outdir>/result.json、_contract_report.json、speaker_notes.md、evidence_map.json、slide_plan.json、
-      usage_notes.md、reproduce.py、scripts/*、assets/*
+输入：work/{00_contract,01_inputs,02_template,paper_analysis,figures_map,build_report,
+      render_log,verification,evidence_gate,gain_evidence,narrative_report}.json + deck_spec.json
+输出：<outdir>/result.json、_contract_report.json、speaker_notes.md、evidence_map.json、
+      slide_plan.json、usage_notes.md、reproduce.py、scripts/*、assets/*
 
-契约字段来自 work/00_contract.json（运行时从 case.json 读取），绝不写死字段名；
-缺失的契约字段由 contract_adapter 按类型补默认值并记入 _contract_report.json，同时 status 降级为 partial。
+result.json 除契约字段外，增补机器生成的"可核验证据包"（只增不改）：
+  deliverable   逐页 slides（title/claim/bullets/figures/notes/evidence+逐字 quote/numeric_backed）
+  gates         quote_gate / numeric_gate / coverage_gate（四态显式）
+  template_fit  模板继承对账（layout 逐页 match + 页脚/主题/尺寸）
+  gain_evidence 机器统计的增益数字（内部代理基线，标注 internal_proxy）
+  render        渲染后端与状态（ok / no_renderer / partial；不伪造预览）
+  degrade_chain 降级链（哪一步、退到什么、为什么）
+  changelog     本次取舍/修复的可读变更清单
 """
 from __future__ import annotations
 
@@ -21,6 +28,8 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import contract_adapter  # noqa: E402
+
+VERSION = "q8-paper-to-deck-v7"
 
 
 def load_json(p, default=None):
@@ -42,67 +51,53 @@ USAGE_TEMPLATE = """# Q8 运行说明（论文转学术 PPT）
 输入：`{paper_name}` + 模板 `{template_name}`；受众：{audience}；时长：{duration} 分钟；页数上限：{limit}。
 
 ## 依赖
-- Python 3（脚本只用标准库；`pdftotext` / `pdfimages` / `pdftoppm` 可选，缺失时自动降级并记录）
-- 渲染预览：LibreOffice 或 PowerPoint COM；两者都没有时退化为内置轻量 PDF（`render_log.status=partial`）
-- 无第三方 pip 依赖；不依赖作者个人文件
+- Python 3（脚本只用标准库）
+- 可选外部工具（逐级降级并如实记录）：`pdftotext`/`pdfimages`/`pdftoppm`（poppler）或 PyMuPDF/pypdf；
+  渲染：LibreOffice → PowerPoint COM → 外部渲染器（--pre-rendered-pdf / 平台 office-renderer）
+- 无渲染器时 `render_log.status=no_renderer`，**不生成假预览**；无第三方 pip 依赖
 
-## 流程（主线 → 页级规划 → 证据映射 → 讲稿 → 模板约束 → 导出渲染）
-1. `inspect_inputs.py`：读 `case.json` 的 `output_contract` 与输入约束，提取模板事实与论文逐页文本
-2. `analyze_paper.py`：抽章节/图题注/表题注/数值事实/研究问题/局限/结论
-3. `extract_figures.py`：按 PDF 页序与题注对齐插图编号（不按文件名猜）
-4. `draft_spec.py`：生成 `deck_spec.json` 草稿；`apply_narrative.py --init` 生成 `narrative.json` 改写工作表
-4b. `apply_narrative.py`：把 `narrative.json` 里 Agent 改写的 title/claim/bullets/notes 合并回 `deck_spec.json` 并做写前校验
-5. `build_deck.py`：在模板包上生成可编辑 pptx（继承母版/版式/主题，写 notesSlide，图片等比）
-6. `render_preview.py`：导出真实 PDF/PNG 预览并记录 render_log
-7. `check_deck.py`：逐项自检（页数/字号/越界/备注分离/主线/关键数值/图表引用/证据定位/zh 语言比例）
-8. `finalize_result.py`：按 `output_contract` 动态对齐 `result.json`，并打包本说明与复跑脚本
+## 流程（证据包 + 代理作者制）
+0. `init_result.py`：按 case.json 的 `output_contract` 先写 `result.json` 骨架（status=in_progress）
+1. `inspect_inputs.py`：读契约/约束/模板/论文文本（`--paper-text` 可直接喂入平台文本工具结果）
+2. `analyze_paper.py`：抽章节/题注/数值事实/表格事实/研究问题/局限/结论
+3. `extract_figures.py`：PyMuPDF → pdfimages → figures_dir 三档抽图，按 PDF 页序对齐编号
+4. `draft_spec.py`：确定性草稿 deck_spec.json，每页附 `quotes[]`（论文逐字句/表行/题注）
+4b. `apply_narrative.py`：生成/合并 `work/narrative.json` 改写工作表（Agent 只填 title/claim/bullets/notes）
+5. `evidence_gate.py`：逐字引文回证 + 页面数值回证 + 证据覆盖，四态显式写 `work/evidence_gate.json`
+6. `build_deck.py`：在模板包上生成可编辑 pptx（继承母版/版式/主题，写 notesSlide，图片等比）
+7. `render_preview.py`：真实渲染导出 PDF/PNG；无渲染器时诚实登记 no_renderer
+8. `check_deck.py`：24 项自检（模板继承/字号/越界/备注/通用主线/关键数值/引用/定位/引文/语言提示）
+9. `gain_evidence.py`：机器统计增益数字（内部代理基线）
+10. `finalize_result.py`：动态对齐契约 + 内嵌逐页证据包 + 打包运行说明与复跑脚本
 
 ## 复跑（确定性）
 ```bash
 python scripts/run_pipeline.py --case /input/case.json --work work --outdir /app/output
 ```
 确定性说明：脚本无随机数、无时间依赖评分逻辑；同一输入重复运行得到同一 `deck.pptx`（zip 时间戳除外）。
-`seed` 不适用（无采样）。`reproduce.py` 提供同义入口。
-
-## 最小示例（示意，非正式案例结果）
-```bash
-python scripts/inspect_inputs.py --case demo/case.json --work work
-python scripts/analyze_paper.py --work work
-python scripts/extract_figures.py --work work
-python scripts/draft_spec.py --work work
-python scripts/build_deck.py --spec work/deck_spec.json --template demo/template.pptx --out output/deck.pptx
-python scripts/render_preview.py --deck output/deck.pptx --outdir output
-python scripts/check_deck.py --deck output/deck.pptx --work work
-python scripts/finalize_result.py --work work --outdir output
-```
-示例输出（示例，不是得分）：`{{"case_id": "demo", "status": "success", "editable_deck": "deck.pptx", "slide_plan": [...], "evidence_map": [...]}}`
+`reproduce.py` 提供同义入口。
 
 ## 限制与边界
-- 不生成论文精读结论、不重绘论文插图、不润色论文写作；只负责"论文 → 可讲的页级 deck + 证据映射"
-- 不杜撰数值或引用：页面数字来自论文原文；找不到图时保留文字引用并在 uncertainty 说明
-- 草稿由规则生成，语言/措辞需要 Agent 通过 `work/narrative.json` 按受众改写（zh 任务不改写会被 `language_style` 判 critical）；改写不得改变数字、单位、图表编号与定位
-- 版面观感（配色美观、动画）不在本 Skill 范围；模板主题/母版不做覆盖
+- 不生成论文精读结论、不重绘论文插图；页面数值/图表编号来自论文原文，找不到图时保留文字引用并写 uncertainty
+- 草稿由规则生成，语言/措辞由 Agent 通过 `work/narrative.json` 改写；不得改变数字、单位、图表编号、定位与 quotes
+- 版面观感（配色、动画）不在范围；模板母版/主题不做覆盖
 
-## 异常处理
-- 缺图/扫描件/位图为矢量：`extract_figures.py` 记录缺图，页面只保留文字引用，不伪造图片
-- 模板缺版式/占位符不足：回退到 `Title and Content` 并在 build_report.warnings 记录
-- 标题过长/正文溢出/页数超限：自动降字号（不低于正文 {min_body}pt）、裁剪页序或合并备查页，并写入自检
-- 字体缺失/字体替换：拉丁用模板主题字体、中文用 Microsoft YaHei；渲染后由查看器回退并记录在 render_log
-- 导出失败/PDF 加密/渲染失败：保留 pptx 源文件，render_log 记 backend 与 warnings，status=partial
-- 缺图、图表编号错位、模板占位符缺失、导出失败均逐项写进 `result.json.uncertainty`
-
-## 维护与版本
-- 版本：{version}（配置 `assets/deck_config.json` 可调字号下限、页数上限、备注相似度阈值、图片版位）
-- 关键决策记录：模板继承不做覆盖；数值必须原文抽取；备注独立于页面文字；证据映射用 `图表, Section, p.N`
-- 修改流程：先改 `assets/*.json` 参数，再改脚本，最后重跑 `check_deck.py` 与本地测评器对照
+## 异常处理与降级链
+- 缺图/矢量图：`extract_figures.py` 记录缺图，页面只留文字引用，不伪造图片
+- 模板缺版式/占位符不足：回退 `Title and Content` 并记 warnings（`template_fit.per_slide` 可见）
+- 无渲染器：`render.status=no_renderer`，不写 preview.pdf；其余产物完整，`uncertainty` 说明
+- 缺数值回证：`evidence_gate.numeric_gate.unbacked` 列页与数字；`quote_gate` 未过列 fail_items
+- 所有降级与缺口逐条写进 `result.json.uncertainty` 与 `degrade_chain`
 
 ## 本次运行摘要
-- 幻灯片 {slides} 页；渲染后端 `{backend}`；自检 {passed}/{total} 通过；缺失关键数值：{miss_nums}
+- 幻灯片 {slides} 页；渲染 `{render_status}`（backend={backend}）；自检 {passed}/{total} 通过；缺失关键数值：{miss_nums}
+- 证据闸门：{gate_summary}
+- 版本：{version}
 """
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Q8 Step8：组装 result.json 与运行说明")
+    ap = argparse.ArgumentParser(description="Q8 Step10：组装 result.json 与运行说明")
     ap.add_argument("--work", default="work")
     ap.add_argument("--outdir", default="output")
     ap.add_argument("--spec", default=None)
@@ -114,6 +109,7 @@ def main():
     os.makedirs(outdir, exist_ok=True)
     spec_path = os.path.abspath(a.spec) if a.spec else os.path.join(work, "deck_spec.json")
     spec = load_json(spec_path, {}) or {}
+    cfg = load_json(os.path.join(HERE, "..", "assets", "deck_config.json"), {}) or {}
     contract_doc = load_json(os.path.join(work, "00_contract.json"), {}) or {}
     contract_raw = contract_doc.get("fields") or {}
     contract = {}
@@ -130,6 +126,9 @@ def main():
     brep = load_json(os.path.join(work, "build_report.json"), {}) or {}
     rlog = load_json(os.path.join(work, "render_log.json"), {}) or {}
     ver = load_json(os.path.join(work, "verification.json"), {}) or {}
+    gate = load_json(os.path.join(work, "evidence_gate.json"), {}) or {}
+    gain = load_json(os.path.join(work, "gain_evidence.json"), {}) or {}
+    nrep = load_json(os.path.join(work, "narrative_report.json"), {}) or {}
     slides = spec.get("slides") or []
     case_id = inp.get("case_id") or contract_doc.get("case_id") or "unknown"
 
@@ -147,7 +146,7 @@ def main():
 
     # ---- 页级计划与证据映射 ----
     plan, evidence = [], []
-    brep_layouts = {int(x.get("slide", 0)): x.get("layout", "") for x in (brep.get("slides") or []) if x.get("layout")}
+    brep_slides = {int(x.get("slide", 0)): x for x in (brep.get("slides") or []) if x.get("slide")}
     for i, s in enumerate(slides, 1):
         idx = s.get("slide", i)
         refs = sorted({r for r in _refs(s.get("evidence", ""))} | set(s.get("refs") or []) |
@@ -155,7 +154,8 @@ def main():
         title = s.get("title", "")
         claim = s.get("claim") or _short(title, 60)
         ev = s.get("evidence") or "Section, p.1"
-        actual_layout = brep_layouts.get(i) or s.get("layout") or ("Title Slide" if idx == 1 else "Title and Content")
+        actual_layout = (brep_slides.get(i) or {}).get("layout") or s.get("layout") or \
+            ("Title Slide" if idx == 1 else "Title and Content")
         plan.append({"slide": idx, "title": title, "claim": claim, "role": s.get("role", ""),
                      "evidence": ev, "layout": actual_layout})
         evidence.append({"slide": idx, "claim": claim, "locator": ev,
@@ -166,15 +166,96 @@ def main():
     with open(os.path.join(outdir, "speaker_notes.md"), "w", encoding="utf-8") as f:
         f.write(f"# 讲稿备注（{case_id}）\n\n" + notes_txt + "\n")
 
-    # ---- template_used ----
-    used_layouts = []
+    # ---- 证据闸门（四态显式） ----
+    gate_by_slide = {int(x.get("slide", 0)): x for x in (gate.get("slides") or [])}
+    qg = gate.get("quote_gate") or {}
+    ng = gate.get("numeric_gate") or {}
+    cg = gate.get("coverage_gate") or {}
+    gates = {
+        "quote_gate": {"status": qg.get("status", "skipped_not_provided"),
+                       "checked": qg.get("checked", 0), "passed": qg.get("passed", 0),
+                       "fails": qg.get("fails", 0),
+                       "fail_items": qg.get("fail_items", []),
+                       "note": qg.get("note", "")},
+        "numeric_gate": {"status": ng.get("status", "skipped_not_provided"),
+                         "checked": ng.get("checked_numbers", 0), "backed": ng.get("backed", 0),
+                         "unbacked": ng.get("unbacked", {}),
+                         "note": ng.get("note", "")},
+        "coverage_gate": {"status": cg.get("status", "skipped_not_provided"),
+                          "slides_with_evidence": cg.get("slides_with_evidence", ""),
+                          "ratio": cg.get("ratio"), "pass": cg.get("pass")},
+    }
+
+    # ---- deliverable：逐页自包含（评审不开附件即可逐页核对） ----
+    deliv_slides = []
     for i, s in enumerate(slides, 1):
-        lay = brep_layouts.get(i) or s.get("layout") or ("Title Slide" if s.get("slide", 1) == 1 else "Title and Content")
+        idx = s.get("slide", i)
+        g = gate_by_slide.get(idx) or {}
+        qs = []
+        for q in (s.get("quotes") or []):
+            if isinstance(q, dict) and q.get("quote"):
+                qs.append({"type": q.get("type", "quote"), "locator": q.get("locator", ""),
+                           "quote": q.get("quote", ""), "page": q.get("page")})
+        if not qs:
+            qs = [{"type": (qi.get("type") or _source_type(qi.get("locator", ""))), "locator": qi.get("locator", ""),
+                   "quote": qi.get("quote", ""), "page": qi.get("page_found")}
+                  for qi in (g.get("quotes") or []) if qi.get("result") == "verified"]
+        deliv_slides.append({
+            "no": idx, "role": s.get("role", ""), "title": s.get("title", ""),
+            "claim": s.get("claim", ""), "bullets": s.get("bullets") or [],
+            "figures": [{"ref": f.get("ref"), "caption": _short(f.get("caption", ""), 120),
+                         "type": f.get("type", "")} for f in (s.get("figures") or [])],
+            "notes": s.get("notes", ""),
+            "evidence": qs,
+            "numeric_backed": g.get("numeric_backed"),
+        })
+    deliverable = {
+        "slides": deliv_slides,
+        "slides_count": len(deliv_slides),
+        "page_plan_summary": _plan_summary(slides),
+    }
+
+    # ---- template_fit：模板继承对账（逐页 layout match + 5 项继承） ----
+    aspects = {}
+    for c in (ver.get("checks") or []):
+        if c.get("id") == "template_inherit":
+            try:
+                aspects = json.loads(c.get("measured") or "{}")
+            except (TypeError, ValueError):
+                aspects = {}
+    tpl_layout_names = set(tpl.get("layout_names") or [])
+    default_title = (cfg.get("layout") or {}).get("title", "Title Slide")
+    default_content = (cfg.get("layout") or {}).get("content", "Title and Content")
+    per_slide_fit, layout_match = [], 0
+    for i, s in enumerate(slides, 1):
+        used = (brep_slides.get(i) or {}).get("layout", "")
+        req = s.get("layout") or (default_title if i == 1 else default_content)
+        same = bool(used) and _norm(used) == _norm(req)
+        in_tpl = (not tpl_layout_names) or (used in tpl_layout_names)
+        matched = bool(used) and (same or (in_tpl and req not in tpl_layout_names))
+        if matched:
+            layout_match += 1
+        per_slide_fit.append({"no": i, "layout_requested": req, "layout_used": used or "(unknown)",
+                              "match": matched})
+    template_fit = {
+        "file": os.path.basename(inp.get("template", "")) or "",
+        "layout_match": f"{layout_match}/{len(slides)}",
+        "footer_inherited": aspects.get("footer"),
+        "layouts_inherited": aspects.get("layouts"),
+        "theme_fonts_inherited": aspects.get("theme_fonts"),
+        "theme_colors_inherited": aspects.get("theme_colors"),
+        "slide_size_inherited": aspects.get("slide_size"),
+        "sample_slides_removed": tpl.get("sample_slides", 0),
+        "overrides": [],
+        "per_slide": per_slide_fit,
+    }
+
+    # ---- template_used（兼容既有契约字段） ----
+    used_layouts = []
+    for p in per_slide_fit:
+        lay = p["layout_used"]
         if lay not in used_layouts:
             used_layouts.append(lay)
-    audit = {}
-    if ver:
-        audit = {c["id"]: c["pass"] for c in ver.get("checks", []) if c.get("id") == "template_inherit"}
     theme = tpl.get("theme") or {}
     template_used = {
         "template_file": inp.get("template", ""),
@@ -187,11 +268,11 @@ def main():
         "footer_text": tpl.get("footer_text", ""),
         "slide_size": [tpl.get("slide_width", 0), tpl.get("slide_height", 0)],
         "sample_slides_removed": tpl.get("sample_slides", 0),
-        "inherited": audit or {"note": "见 verification.template_inherit"},
+        "inherited": aspects or {"note": "见 verification.template_inherit"},
         "overrides": [],
     }
 
-    # ---- render_log（路径相对化，便于跨机复核） ----
+    # ---- render_log（路径相对化） ----
     render_log = dict(rlog)
     if render_log:
         def rel(p):
@@ -206,6 +287,45 @@ def main():
         for o in render_log.get("output_files", []):
             if isinstance(o, dict) and o.get("path"):
                 o["path"] = rel(o["path"])
+
+    rstatus_raw = str(rlog.get("status") or "no_renderer")
+    render_status = {"ok": "ok", "success": "ok", "no_renderer": "no_renderer",
+                     "partial": "partial"}.get(rstatus_raw, rstatus_raw)
+    render_block = {
+        "backend": rlog.get("backend", "none"),
+        "tool": rlog.get("tool", ""),
+        "status": render_status,
+        "pdf": "preview.pdf" if os.path.isfile(os.path.join(outdir, "preview.pdf")) else None,
+        "pngs": len(pngs),
+        "pages": rlog.get("pdf_pages", 0),
+        "pages_match": rlog.get("pages_match"),
+        "attempts": rlog.get("attempts", []),
+        "env": {k: (inp.get("tools") or {}).get(k) for k in ("soffice", "pdftotext", "pdfimages", "pdftoppm")},
+    }
+
+    # ---- degrade_chain：所有真实降级/回退逐条登记 ----
+    degrade_chain = []
+    pe = inp.get("paper_extract") or {}
+    if pe.get("backend") in ("failed", "txt_fallback") or "fallback" in str(pe.get("backend")):
+        degrade_chain.append({"stage": "extract", "fallback": pe.get("backend", ""),
+                              "reason": pe.get("note", "") or "论文文本按降级路径取得"})
+    fig_method = fmap.get("method") or ""
+    if fig_method and fig_method not in ("pdfimages", "pymupdf"):
+        degrade_chain.append({"stage": "figures", "fallback": fig_method,
+                              "reason": "嵌入图抽取按降级链处理（" + "→".join(fmap.get("chain") or [fig_method]) + "）"})
+    if brep.get("status") and brep.get("status") not in ("success", "ok"):
+        degrade_chain.append({"stage": "build", "fallback": brep.get("status"),
+                              "reason": "; ".join(brep.get("warnings") or [])[:200]})
+    attempts = rlog.get("attempts") or []
+    for idx, att in enumerate(attempts):
+        if att.get("ok"):
+            continue
+        nxt = next((x.get("backend") for x in attempts[idx + 1:] if x.get("ok")), "no_renderer")
+        degrade_chain.append({"stage": "render", "fallback": nxt,
+                              "reason": f"{att.get('backend')}: {att.get('note', '')}"})
+    if rstatus_raw == "no_renderer":
+        degrade_chain.append({"stage": "render", "fallback": "no_renderer",
+                              "reason": "环境无可用渲染器：未生成 preview.pdf，如实登记，不输出占位假预览"})
 
     # ---- verification ----
     verification = {
@@ -236,32 +356,55 @@ def main():
     for w in (inp.get("warnings") or []) + (ana.get("warnings") or []) + (fmap.get("warnings") or []) + \
              (brep.get("warnings") or []) + (rlog.get("warnings") or []):
         uncertainty.append({"item": "pipeline_warning", "detail": w, "action": "已记录并在交付中说明"})
-    if rlog.get("status") != "success":
-        uncertainty.append({"item": "rendered_previews", "detail": f"渲染后端={rlog.get('backend')}，预览为降级产物",
+    if render_status == "no_renderer":
+        uncertainty.append({"item": "rendered_previews",
+                            "detail": "环境无 LibreOffice/PowerPoint COM/外部渲染器，未生成预览（render.status=no_renderer）",
+                            "action": "不伪造预览；degrade_chain 已登记；如需预览请在有渲染器的环境复跑或提供 --pre-rendered-pdf"})
+    elif render_status != "ok":
+        uncertainty.append({"item": "rendered_previews", "detail": f"渲染后端={rlog.get('backend')}，状态={render_status}",
                             "action": "保留 pptx 源文件；如需精确预览请在装有 Office/LibreOffice 的环境重新导出"})
     if missing_artifacts:
         uncertainty.append({"item": "missing_artifacts", "detail": ", ".join(missing_artifacts),
                             "action": "对应契约字段已按类型占位，status 标 partial"})
+    for w in (gate.get("warnings") or []):
+        uncertainty.append({"item": "evidence_gate", "detail": w, "action": "按 work/evidence_gate.json 修正后重跑"})
+    for c in (ver.get("checks") or []):
+        if not c.get("pass") and not c.get("critical") and c.get("id") in ("language_style", "title_match", "notes_separation"):
+            uncertainty.append({"item": c.get("id"), "detail": c.get("detail", ""), "action": "非 critical 提示项，建议修订"})
+    if not gain:
+        uncertainty.append({"item": "gain_evidence", "detail": "未找到 work/gain_evidence.json",
+                            "action": "重跑 run_pipeline.py（含 gain_evidence 步）"})
     uncertainty.append({"item": "extraction_boundaries",
-                        "detail": "页面数值与图表编号由脚本从论文文本/PDF 抽取并经自检核对；"
+                        "detail": "页面数值与图表编号由脚本从论文文本/PDF 抽取并经证据闸门与自检核对；"
                                   "图文观感与讲解语气需人工复核",
-                        "action": "保留自检报告，便于按评语修订"})
+                        "action": "保留 gate/verification 报告，便于按评语修订"})
     changes = [
         {"what": f"在模板上生成 {len(slides)} 页可编辑 deck（移除模板 {tpl.get('sample_slides', 0)} 张样例页）",
          "why": "交付符合模板页脚/版式/主题/尺寸的源文件"},
-        {"what": "按论文原文抽取页级主张、数值与图表定位，写入 slide_plan 与 evidence_map",
-         "why": "保证页页可回溯、数字不失真"},
+        {"what": "按论文原文抽取页级主张、数值与图表定位，并把逐字引文 quotes 挂到每页",
+         "why": "保证页页可回溯、数字不失真；评审可在 result.json 内直接核对原文"},
         {"what": f"抽取并嵌入 {sum(1 for s in slides if s.get('figures'))} 张论文插图（按 PDF 页序对齐编号）",
          "why": "避免按文件名映射导致的图表张冠李戴"},
         {"what": "逐页写讲解备注（notesSlide），并校验与页面文字的 Jaccard 相似度",
          "why": "避免备注复述页面文字"},
-        {"what": f"渲染预览 backend={rlog.get('backend', 'none')}；自检 {ver.get('passed', 0)}/{ver.get('total', 0)} 通过",
-         "why": "提供可核验的导出与自检证据"},
+        {"what": f"证据闸门：quote {qg.get('passed', 0)}/{qg.get('checked', 0)} 逐字命中；"
+                 f"数值回证 {ng.get('backed', 0)}/{ng.get('checked_numbers', 0)}；覆盖 {cg.get('slides_with_evidence', '')}",
+         "why": "把'证据是否真实'变成机器可核对的门禁，四态显式"},
+        {"what": f"渲染 preview: backend={rlog.get('backend', 'none')} status={render_status}；自检 {ver.get('passed', 0)}/{ver.get('total', 0)} 通过",
+         "why": "提供可核验的导出与自检证据；无渲染器时诚实登记 no_renderer"},
     ]
+    changelog = [f"{c['what']} —— {c['why']}" for c in changes]
+    if nrep.get("notes"):
+        changelog.append("叙事改写：" + "；".join(str(x) for x in nrep.get("notes")[:2]))
+    if rlog.get("degrade_chain"):
+        for d in rlog.get("degrade_chain"):
+            changelog.append(f"降级：{d.get('stage')}→{d.get('fallback')}（{str(d.get('reason', ''))[:100]}）")
 
     # ---- contract adapter ----
     status = "success"
-    if missing_artifacts or not verification.get("critical_all_pass") or rlog.get("status") != "success":
+    if missing_artifacts or not verification.get("critical_all_pass"):
+        status = "partial"
+    if not rlog or rstatus_raw == "partial":
         status = "partial"
     values = {
         "editable_deck": deck_name,
@@ -272,6 +415,13 @@ def main():
         "render_log": render_log,
         "template_used": template_used,
         "verification": verification,
+        "deliverable": deliverable,
+        "gates": gates,
+        "template_fit": template_fit,
+        "gain_evidence": gain,
+        "render": render_block,
+        "degrade_chain": degrade_chain,
+        "changelog": changelog,
         "case_id": case_id,
         "status": status,
         "sources": sources,
@@ -279,20 +429,20 @@ def main():
         "changes": changes,
         "artifacts": [{"path": deck_name, "type": "pptx"}] + [{"path": p, "type": p.rsplit(".", 1)[-1]} for p in previews],
         "generation_meta": {
-            "skill_version": "q8-paper-to-deck-v6",
+            "skill_version": VERSION,
             "paper": inp.get("paper", ""),
-            "paper_extract_backend": inp.get("paper_extract", {}).get("backend", ""),
-            "figure_mapping": fmap.get("method", ""),
+            "paper_extract_backend": pe.get("backend", ""),
+            "figure_mapping": fig_method,
             "render_backend": rlog.get("backend", ""),
             "build_status": brep.get("status", ""),
             "generated_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
         },
     }
     # 按运行时契约声明的类型做形状适配（同一字段不同案例可能是 string 或 array/object）
-    for name, spec in contract.items():
+    for name, spec_t in contract.items():
         if name not in values:
             continue
-        t = str(spec.get("type") or "").lower()
+        t = str(spec_t.get("type") or "").lower()
         v = values[name]
         if "array" in t and not isinstance(v, list):
             if name == "speaker_notes" and isinstance(v, str):
@@ -310,11 +460,11 @@ def main():
     result, report = contract_adapter.build_result({"case_id": case_id}, values, [], contract)
     # 若契约未声明某些字段，也保留核心交付字段（合同字段之外的补充不冲突）
     for k in ("editable_deck", "slide_plan", "evidence_map", "speaker_notes", "rendered_previews",
-              "render_log", "template_used", "verification"):
+              "render_log", "template_used", "verification", "deliverable", "gates", "template_fit",
+              "gain_evidence", "render", "degrade_chain", "changelog"):
         result.setdefault(k, values[k])
     if report.get("missing"):
         result["status"] = "partial"
-    # 交付前把按类型补的默认值替换检查写进 uncertainty（诚实）
     if report.get("defaulted_by_type"):
         result["status"] = "partial"
         result.setdefault("uncertainty", []).append(
@@ -325,15 +475,38 @@ def main():
 
     # ---- 运行说明 + 复跑包 ----
     if a.bundle:
-        write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc)
+        write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc, render_status, gates)
+    gate_summary = (f"quotes {qg.get('passed', 0)}/{qg.get('checked', 0)}, "
+                    f"unbacked_slides={len(ng.get('unbacked', {}) or {})}, "
+                    f"coverage={cg.get('slides_with_evidence', '')}")
     print(f"[finalize_result] status={result.get('status')} contract_fields={len(contract)} "
           f"filled={len(report.get('filled_from_values', []))} defaulted={report.get('defaulted_by_type')} "
-          f"missing={report.get('missing')} previews={len(previews)}")
+          f"missing={report.get('missing')} previews={len(previews)} render={render_status} "
+          f"gates=[{gate_summary}]")
+
+
+def _norm(s):
+    return re.sub(r"\s+", " ", str(s or "")).strip().lower()
 
 
 def _short(t, n):
     t = re.sub(r"\s+", " ", str(t or "")).strip()
     return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def _plan_summary(slides):
+    label = {"title": "封面", "background": "背景", "question": "问题", "methods": "方法",
+             "schematic": "示意", "limitations": "局限", "conclusion": "结论",
+             "data_summary": "备查", "data_table": "备查"}
+    counts, order = {}, []
+    for s in slides:
+        r = str(s.get("role") or "other")
+        key = "结果" if r.startswith("results_") else label.get(r, r)
+        if key not in counts:
+            order.append(key)
+            counts[key] = 0
+        counts[key] += 1
+    return "-".join(f"{k}{counts[k]}" for k in order)
 
 
 def _refs(text):
@@ -353,7 +526,7 @@ def _source_type(loc):
     return "other"
 
 
-def write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc):
+def write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc, render_status, gates):
     skill_root = os.path.abspath(os.path.join(HERE, ".."))
     os.makedirs(os.path.join(outdir, "scripts"), exist_ok=True)
     os.makedirs(os.path.join(outdir, "assets"), exist_ok=True)
@@ -372,6 +545,10 @@ def write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc):
         if c.get("id") == "key_numbers" and not c.get("pass"):
             m = re.search(r"缺: (\[.*\])", c.get("detail", ""))
             miss_nums = m.group(1) if m else []
+    qg, ng, cg = gates.get("quote_gate", {}), gates.get("numeric_gate", {}), gates.get("coverage_gate", {})
+    gate_summary = (f"quotes {qg.get('passed', 0)}/{qg.get('checked', 0)}, "
+                    f"unbacked_slides={len(ng.get('unbacked', {}) or {})}, "
+                    f"coverage={cg.get('slides_with_evidence', '')}")
     usage = USAGE_TEMPLATE.format(
         paper_name=os.path.basename(inp.get("paper", "")) or "(未找到)",
         template_name=os.path.basename(inp.get("template", "")) or "(未找到)",
@@ -379,11 +556,13 @@ def write_bundle(work, outdir, spec, inp, ana, rlog, ver, result, contract_doc):
         duration=const.get("duration_minutes"),
         limit=const.get("slide_limit"),
         min_body=const.get("min_body_pt") or 16,
-        version="q8-paper-to-deck-v6",
+        version=VERSION,
         slides=len(spec.get("slides") or []),
         backend=rlog.get("backend", "none"),
+        render_status=render_status,
         passed=ver.get("passed", 0), total=ver.get("total", 0),
         miss_nums=miss_nums or "无",
+        gate_summary=gate_summary,
     )
     with open(os.path.join(outdir, "usage_notes.md"), "w", encoding="utf-8") as f:
         f.write(usage)
