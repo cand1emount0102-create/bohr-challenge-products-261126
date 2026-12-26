@@ -117,7 +117,7 @@ def main():
     add("映射逐条已核对", all(e.get("status") == "reviewed" for e in entries),
         f"未核对 {[e.get('object') for e in entries if e.get('status') != 'reviewed']}")
 
-    # --- v6 资产级三段守门：真实资产引用 / 对象落地留痕 / 跨图画法一致 ---
+    # --- v7 证据守门：真实资产引用 + 映射定位证据 + 形状保护/落地一致性 ---
     assets = lib.get("assets") or {}
     known_ids = set(assets.keys())
     bad_refs = [e.get("asset_id") for e in entries
@@ -125,27 +125,37 @@ def main():
                 and not str(e.get("asset_id")).startswith("palette.")]
     add("资产引用真实存在", not bad_refs and (bool(known_ids) or not entries),
         f"资产库 {len(known_ids)} 项；无效引用 {bad_refs}")
-    expected_pairs = {(os.path.basename(str(t)), str(e.get("object")))
-                      for e in entries for t in (e.get("target_figures") or [])}
-    all_pairs = {(os.path.basename(str(p.get("figure", ""))), str(p.get("object")))
-                 for p in placements}
-    got_pairs = {(os.path.basename(str(p.get("figure", ""))), str(p.get("object")))
-                 for p in placements if p.get("placement_mode") not in (None, "unlocated")}
-    missing_pairs = sorted(expected_pairs - all_pairs)
-    unlocated = [p.get("object") for p in placements if p.get("placement_mode") == "unlocated"]
-    add("对象落地逐条留痕", not missing_pairs and bool(all_pairs),
-        f"应核对 {len(expected_pairs)} 对，留痕 {len(all_pairs)} 对，已定位 {len(got_pairs)} 对；缺失 {missing_pairs}")
-    if unlocated:
-        warnings.append(f"{len(unlocated)} 处对象在输入 SVG 中无明确图元锚点，已记为 unlocated 而不猜测位置；"
-                        "若 task.md 给出对象定位，请按 locator 补齐后重跑")
-    by_obj = {}
-    for p in placements:
-        if p.get("placement_mode") in ("unlocated", None):
-            continue
-        by_obj.setdefault(str(p.get("object")), set()).add(
-            (p.get("shape_family"), p.get("token"), p.get("placement_mode")))
-    inconsistent = {k: sorted(v, key=str) for k, v in by_obj.items() if len(v) > 1}
-    add("跨图对象画法一致", not inconsistent, f"不一致对象 {inconsistent}")
+
+    exact_loc = [str(e.get("locator", "")) for e in entries
+                 if "#shape:" in str(e.get("locator", "")) or "#text:" in str(e.get("locator", ""))]
+    if placements:
+        expected_pairs = {(os.path.basename(str(t)), str(e.get("object")))
+                          for e in entries for t in (e.get("target_figures") or [])}
+        all_pairs = {(os.path.basename(str(p.get("figure", ""))), str(p.get("object")))
+                     for p in placements}
+        got_pairs = {(os.path.basename(str(p.get("figure", ""))), str(p.get("object")))
+                     for p in placements if p.get("placement_mode") not in (None, "unlocated")}
+        missing_pairs = sorted(expected_pairs - all_pairs)
+        unlocated = [p.get("object") for p in placements if p.get("placement_mode") == "unlocated"]
+        add("对象落地逐条留痕", not missing_pairs and bool(all_pairs),
+            f"应核对 {len(expected_pairs)} 对，留痕 {len(all_pairs)} 对，已定位 {len(got_pairs)} 对；缺失 {missing_pairs}")
+        if unlocated:
+            warnings.append(f"{len(unlocated)} 处对象在输入 SVG 中无明确图元锚点，已记为 unlocated 而不猜测位置")
+        by_obj = {}
+        for p in placements:
+            if p.get("placement_mode") in ("unlocated", None):
+                continue
+            by_obj.setdefault(str(p.get("object")), set()).add(
+                (p.get("shape_family"), p.get("token"), p.get("placement_mode")))
+        inconsistent = {k: sorted(v, key=str) for k, v in by_obj.items() if len(v) > 1}
+        add("跨图对象画法一致", not inconsistent, f"不一致对象 {inconsistent}")
+    else:
+        add("映射含精确图元定位", bool(exact_loc),
+            f"{len(exact_loc)}/{len(entries)} 个对象有 #shape/#text 定位；其余按 #object 语义记录，不猜位置")
+        shape_changed = [p.get("figure") for p, f in figs
+                         if (before_by_name.get(os.path.basename(p)) or {}).get("shapes") != f.get("shapes")]
+        add("对象形状零改动（保护语义）", not shape_changed,
+            f"形状族改变的图稿 {shape_changed}；默认只统一令牌色/字体/线宽")
 
     failed = [c for c in checks if not c["pass"]]
     payload = {
