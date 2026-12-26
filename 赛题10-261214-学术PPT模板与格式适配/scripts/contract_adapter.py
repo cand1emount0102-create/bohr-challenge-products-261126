@@ -183,10 +183,21 @@ def _lookup(name: str, values: dict):
             return v, k
     if nk in _SLOT_LOOKUP:
         return None, _SLOT_LOOKUP[nk]
+    # v5：按词根加权得分取最优，避免短词根先命中造成误映射（如 "notes" 压过 "deck"）
+    best, best_score = None, 0
     for toks, canon in FUZZY_SLOTS:
-        if canon in values and any(t in nk for t in toks):
-            return values[canon], canon
-    return None, None
+        if canon not in values:
+            continue
+        hits = [t for t in toks if t in nk]
+        if not hits:
+            continue
+        score = max(len(t) for t in hits)
+        # 词根需覆盖字段名足够比例，避免长字段名里的偶然子串误匹配
+        if score < 4 or score / max(len(nk), 1) < 0.16:
+            continue
+        if score > best_score:
+            best, best_score = (values[canon], canon), score
+    return best if best else (None, None)
 
 
 def coerce(val, t: str):
