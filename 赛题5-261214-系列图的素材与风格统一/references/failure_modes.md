@@ -3,7 +3,10 @@
 | 现象 | 证据 | 处置 | 状态 |
 |-|-|-|-|
 | 生图结果改了标签文字 | 指纹 texts 比对失败 | 拒绝该候选，走 `build_series.py` 矢量路径，记 `generation_record.rejected` | 修复后 success |
-| 图元数量塌缩 | shapes 计数不一致 | 不写出 SVG；检查是否被转成单张位图或 path 合并 | partial |
+| 元素/图元总数塌缩 | `n_elements` 或 `shapes` 总数不一致 | 不写出 SVG；检查是否被转成单张位图或 path 合并 | partial |
+| 形状族改变但无落地记录 | `shapes` 字典不同且 `placement_report` 无 `asset_vector_placed` | 回到 Step 3 核对 `asset_id`/`locators` 与 `asset_library`，重跑 build | partial |
+| 对象在图中无锚点 | `placement_report` 的 `unlocated` | 按 `task.md` 补 `locators`；若无明确语义则保留 `unlocated` 与 warning，不猜位置 | partial/warning |
+| 素材无矢量规范 | 资产 `kind=token_only/raster` | 只按令牌统一样式（`style_only`），写 `uncertainty`，不虚构形状 | success/partial |
 | 整图转曲 | `n_text=0`、`n_path` 很大 | 保留原文字层；若输入本身无文字层则标 `text_layer_missing` | partial |
 | 跨图配色漂移 | `style_audit` 出现游离色 | 回 Step 2 检查是否有人绕过令牌直接改 SVG；重跑 build | partial |
 | 字体族两种以上 | `fonts` 集合 >1 | 统一到 `tokens.font.family`；字体缺失只影响预览 | partial（若字体真的不可用） |
