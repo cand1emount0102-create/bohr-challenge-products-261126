@@ -2,13 +2,14 @@
 # -*- coding: utf-8 -*-
 """零参数一键入口：Agent 只需运行 `python scripts/auto_run.py`。
 
-自动完成：定位 case.json → 推断材料根目录 → 选输出目录 → 跑五段 pipeline →
-生成确定性图表（SVG+真 PNG）→ 五项自检 → 落盘 result.json。
+自动完成：定位 case.json → 推断材料根目录 → 选输出目录 → 跑编排 pipeline →
+生成标注图（SVG+PNG；matplotlib 不可用时纯标准库降级）→ 自检 → 落盘 result.json。
 任何一步失败都写 partial/failed 产物并打印可读诊断，不静默退出。
 
 用法（全部可选）：
   python scripts/auto_run.py
   python scripts/auto_run.py --case /input/case.json --out /app/output
+受控环境可用 Q4_CASE、Q4_OUTPUT_DIR、Q4_WORK_DIR 指定前三者。
 """
 from __future__ import annotations
 
@@ -78,6 +79,8 @@ def _find_data_root(case_path: str) -> str:
 def _choose_dirs(out: str, work: str) -> tuple[str, str]:
     """优先平台契约路径，无法写时退回工作区，保证一定落盘。"""
     home = os.path.expanduser("~")
+    out = out or os.environ.get("Q4_OUTPUT_DIR") or ""
+    work = work or os.environ.get("Q4_WORK_DIR") or ""
     if not out:
         for c in ("/app/output", os.path.join(home, "q4_output")):
             try:
@@ -122,7 +125,11 @@ def main():
     cmd = [sys.executable, os.path.join(HERE, "pipeline.py"),
            "--case", case_path, "--out", out, "--work", work,
            "--config", cfg, "--data-root", data_root, "--seed", str(a.seed)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=env)
     print(proc.stdout)
     if proc.stderr:
         print(proc.stderr, file=sys.stderr)

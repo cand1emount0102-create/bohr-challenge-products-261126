@@ -57,8 +57,9 @@ def _method_en(method):
 
 def _stats_line(stats, n_points):
     comp = stats.get("comparison") or {}
+    # 推断 n 取实际进入检验的观测数；总描述 n 在 stats.json / 报告正文单独给出。
     bits = [_method_en(comp.get("method")), f"p = {fmt_p(comp.get('p_value'))}",
-            f"n = {comp.get('n_total', n_points)}"]
+            f"n = {comp.get('n_tested', n_points)}"]
     eff = comp.get("effect_size") or {}
     if eff.get("value") is not None:
         etype = str(eff.get("type") or "effect")
@@ -159,7 +160,8 @@ def _matplotlib_draw(stats, rows, value, group, comp, out, png_out, cfg, seed):
                     ax.scatter(x, a, s=8, alpha=0.25, color=color, linewidths=0, zorder=3, rasterized=True)
                 else:
                     ax.scatter(x, a, s=18, alpha=0.55, color=color, edgecolors="white", linewidths=0.35, zorder=3)
-        total = comp.get("n_total", sum(len(a) for a in vals))
+        # 主图只画实际进入检验的观测；n 用检验口径，不把仅描述的小组混入推断图。
+        total = comp.get("n_tested", sum(len(a) for a in vals))
         ticklabels = [f"{g}\n(n = {len(a)})" for g, a in zip(groups, vals)]
         ax.set_xticks(range(1, len(groups) + 1))
         ax.set_xticklabels(ticklabels)
@@ -258,7 +260,7 @@ def _matplotlib_draw(stats, rows, value, group, comp, out, png_out, cfg, seed):
 
 def _fallback_svg(stats, rows, value, group, comp, out, seed):
     """Dependency-free minimal SVG fallback; pipeline may replace it with chart_engine."""
-    subtitle = _stats_line(stats, comp.get("n_total", len(rows)))
+    subtitle = _stats_line(stats, comp.get("n_tested", len(rows)))
     ylabel = f"{value} (unit not stated)"
     w, h = 720, 460
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">',
@@ -286,6 +288,7 @@ def _fallback_svg(stats, rows, value, group, comp, out, seed):
             eligible = [g for g in groups if g in comp_groups and len(buckets[g]) >= min_group_n]
             if eligible:
                 groups = eligible
+        drawn_groups = list(groups)
         allv = [v for g in groups for v in buckets[g]]
         lo, hi = min(allv), max(allv)
         span = max(1e-9, hi - lo)
@@ -315,7 +318,7 @@ def _fallback_svg(stats, rows, value, group, comp, out, seed):
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
-    return {"path": out, "png": "", "groups": [], "n_points": len(rows), "ylabel": ylabel,
+    return {"path": out, "png": "", "groups": (drawn_groups if group else []), "n_points": (len(allv) if group else len(arr)), "ylabel": ylabel,
             "subtitle": subtitle, "stats_line": subtitle, "method": "pure_svg_fallback",
             "backend": "stdlib_svg_fallback", "png_bytes": 0}
 

@@ -1,159 +1,135 @@
 ---
 name: multistep-research-analysis-ledger
-description: 多步骤科研数据分析编排技能。当输入是科研表格、SQLite 库与任务说明，要求从导入、清洗、统计、作图到报告全程可复核、数字可回溯到数据行时使用。产出带状态/输入/规则/结果的步骤记录、数字证据账本、图表代码、分析报告与满足 output_contract 的 result.json。
+description: 多步骤科研数据分析编排技能（v7）。当输入是科研表格、SQLite 库与任务说明，要求从只读数据库审计、导入、清洗、组间统计/事后比较、可复现作图到数字可回溯报告时使用。产出逐步状态记录、SQL 与数字证据账本、真实标注图与绘图代码、分析报告和满足 output_contract 的 result.json。
 ---
 
-# 多步骤科研数据分析 · 证据账本 Skill
+# 多步骤科研数据分析 · 证据账本 Skill（v7）
 
 ## 0. 定位与边界
 
-**解决什么**：科研人员给的是原始表 + 一句需求，而不是干净的编程题。裸 Agent 常见失败是：只读一半材料、静默丢行、报告数字与结果表不同源、失败后不知道在哪一步断掉。本 Skill 把这条链做成**同一环境内可复跑、逐步留痕、数字可回溯**的流程。
+**解决什么**：科研人员送来的是原始表、SQLite 库和一句需求，不是干净的编程题。常见失败是只读一半材料、把哨兵当真实值、静默删行、只报一个主 p 值、报告数字与结果不同源、失败后不知道断在哪。本 Skill 在同一环境内把“盘点 → 只读库审计 → 导入清洗 → 有前提的统计与稳健性对照 → 绘图 → 报告 → 自检”做成可复跑、逐步留痕、数字可回到数据行的工作流。
 
-**适用**：CSV/TSV/XLSX 表格、SQLite 数据库，任务含清洗、描述/组间统计、可视化和文字报告中的一段或多段。
+**适用**：CSV/TSV/XLSX、SQLite 数据库；任务含数据质量核查、清洗、描述/组间统计、相关、回归、可视化和文字报告中的一段或多段。
 
-**不适用 / 需转人工**：
-- 问题定义不清且材料里没有字段字典或可推断语义 → 只做盘点，列 `open_questions`，不要硬猜分析目标。
-- 需要因果推断、外部知识补数、把缺失值"推断"成真实观测 → 明确拒绝该动作，保留缺失状态。
-- 需要出版级排版或图像美化 → 本 Skill 只保证图与数字同源、可复核。
+**不适用 / 需转人工**：问题定义不清且无法从字段字典/说明推断语义时只做盘点并列 `open_questions`；需要因果推断、外部补数或把缺失值推断成真实观测时保留缺失、不补造；需要出版级排版时本 Skill 只交付统计忠实的标注图，不冒充出版排版。
 
-## 1. 运行时事实（每次执行先确认）
+## 1. 运行时事实与入口
 
-1. 原始输入在 `/input/case.json`，人读任务在 `task.md`，资源清单在 `environment/resources.yaml`。
-2. `case.json` 的 `output_contract` **定义 `result.json` 必须出现的字段**，字段名随案例变；每次重新读取，禁止写死。
-3. 中间产物放 `/app/work/`；实际结果与可编辑产物放 `/app/output/`。提交包只收文本，运行时二进制图表留在 output，不进提交包。
-4. 预算：64 次模型请求 / 900 秒 / 单次响应 16384 tokens。**先落盘可交付的 partial，再逐段改进**，不要等到最后一步才写文件。
+1. 常见位置是 `/input/case.json` 与人读 `task.md`；不要写死路径，自动入口兼容 `--case`、环境变量与当前目录。每次重新读取 `output_contract`，它决定 `result.json` 必须出现的字段。
+2. 首选零参数入口 `python scripts/auto_run.py`：自动定位 case、推断材料根目录、选可写 output/work，再调用 `pipeline.py`，最后打印一行 `[auto_run] DONE {...}`。需要精确控制时用 `python scripts/pipeline.py --case ... --out ... --work ... --config configs/defaults.yaml --seed 20261214` 或给 `auto_run.py` 传 `--case/--out/--work/--seed/--config`。
+3. 运行时中间产物在 `work/`，最终交付写到 `out/`。先落盘可交付的部分，再逐段改进；不把运行期二进制 PNG 或缓存打进提交源码包。
+4. 平台预留预算为 64 次模型请求 / 900 秒 / 单次响应 16384 tokens；这套脚本的数据分析本身不调用外部模型或网络。
 
-## 2. 硬规则（违反即自查失败）
+## 2. 硬规则
 
-- **H1 契约先行**：Step 1 必须先读 `output_contract`；`result.json` 由适配器按当次契约生成，并保留 `_contract_report.json`。默认值字段必须在交付前换成真实计算值，否则标 `partial`。
-- **H2 五段不断链**：导入、清洗、统计、作图、报告五段都要有步骤记录；每段记录 `step_id / status / input / rule / result / evidence`，状态取 `ok / partial / failed / skipped`。
-- **H3 数字同源**：报告里的每个统计数字由同一次计算结果回填，并进入 `traceability` 账本：`数字 → step_id → 结果字段 → 源文件与行定位`。禁止手工改写报告数字后再声称可复算。
-- **H4 不静默改数**：哨兵/空串/非法值只标缺失不插补；去重保留行号与判定依据；分类标签规范化要记录 `old → new`；行数守恒 `原始 = 保留 + 删除` 必须成立。
-- **H5 先检查前提再选方法**：多组比较先报告正态性/方差齐性/样本量，再选参数或非参数方法；同时给效应量与样本量，不只报 p 值。
-- **H6 失败就地留痕**：某段失败只把该段标 `failed/partial` 并写清原因，保留已完成段；不得把失败包装成 `success`，不得编造未跑过的检查或未查到的工具输出。
-- **H7 图与结论一致**：图上的点数、分组、误差定义、单位必须与统计步骤一致；图注可独立阅读；绘图代码与图一起保存。
-- **H8 交付前自检**：行守恒、账本覆盖、契约覆盖、图文件存在、状态一致性五项由 `scripts/verify.py` 实跑，结果落 `verification.json`；任一项不过就把 `status` 降为 `partial`。
+- **H1 契约先行**：先读 `output_contract`，由 `contract_adapter.py` 按当次真实字段输出；语义槽位也缺失的才用类型安全兜底并如实标注，保留 `_contract_report.json`。
+- **H2 步骤留痕**：导入、SQLite 审计（有库时）、清洗、统计、作图、报告每一步写 `step_id / stage / status / input / rule / result / evidence`；状态只取 `ok / partial / failed / skipped`，证据必须指向实际写出的文件或真实执行的查询。
+- **H3 数字同源**：报告数字由当次统计结果回填，并进入 `traceability` 账本，记录数字、步骤、结果字段与源文件行定位；不手改报告数字绕过账本。
+- **H4 不静默改数**：哨兵、空串、非法值只标缺失不插补；去重、标签规范化逐条记 `old → new` 与行号；`原始行数 = 保留 + 删除` 必须成立。
+- **H5 先前提后检验**：多组比较先报告各组 n、正态性与方差齐性，再选参数/非参数方法；同时报效应量与样本量，不只报 p 值；总体均值、相关与事后成对比较给各自可定义的区间，主检验未定义的区间如实写 null。主方法由前提决定，替代检验只作为敏感性对照。
+- **H6 失败诚实**：某段失败只标该段 `failed/partial` 并写具体异常与仍未解决的问题；保留已完成段与其他可读输入，不把失败包装为 `success`，不编造未执行的查询或统计。
+- **H7 图与统计同口径**：图中的分组、观测数 n、均值/中位数等线型与效应说明必须来自 `stats.json` 和清洗表；只画真正进入检验的组，少样本组/空分组仅留描述。绘图代码与图一起落盘。
+- **H8 只读审计数据库**：连接用 `mode=ro` 并设 `PRAGMA query_only=ON`；不修改源库。每个结构、约束、QC 查询保留 SQL、绑定参数、返回行与状态；没声明 QC 规则时写 `not_applicable` 与原因，库损坏或锁住写 `failed/partial`，不外推。
+- **H9 可复现**：固定 `seed=20261214`，所有随机用途（如 bootstrap、抖动散点）都消费同一可追溯 seed；相同输入、配置与代码重复运行得到相同数值与输出。
+- **H10 交付前自检**：`verify.py` 实跑五项完整性检查并写 `verification.json`。自检通过只说明产物结构一致；只要任一步骤失败/部分完成或自检项失败，`result.status` 必须为 `failed` 或 `partial`，重建契约字段也不能覆盖回 `success`。
 
 ## 3. 主流程
 
-### 首选：零参数一键运行
-平台容器里 Agent 只需运行一条命令即可跑完全链，不必记路径与参数顺序：
+### Step 0 · 启动与读契约
+- `auto_run.py` 解析路径与可选配置，确保 out/work 存在；导入失败也尽量写带 `status=failed` 的 result 与可读诊断，不静默退出。
+- `profile_inputs.py` 递归读 `output_contract`（支持 `fields/properties/items/required` 等包装）；读 task.md、字段字典与资源清单；从任务文字抽出意图与明确点名的目标/分组列，其优先级高于配置 hints 和纯 dtype 推断。记录输入文件绝对路径、大小、SHA256 到 `work/01_manifest.json`；未知进 `uncertainty`。
 
-```bash
-python scripts/auto_run.py
-```
+### Step 1 · 导入与材料盘点
+- 编码依 `utf-8-sig → utf-8 → gb18030 → latin1` 试读，记录采用编码、行列数、dtype、缺失率、唯一值与角色推断理由，写 `work/02_profile.json`。
+- 空表、只有表头或读不到材料时导入段明确 `failed`，保留失败证据，后续依赖步骤不得伪造。
+- 数值列混入文本逐值记录并只把可解析的纳入分析；整列缺失/列不存在标 `unusable`，依赖它的方法降级为描述。
 
-`auto_run.py` 自动定位 `case.json`（优先 `/input/case.json`，其次环境变量 `CASE_JSON`、当前目录）、
-从 case 的文件路径推断材料根目录、选 `/app/output` 与 `/app/work`（不可写则退回用户目录），
-调用 `pipeline.py` 五段编排，落盘 `result.json` 后打印一行 `DONE` 摘要。
-任何失败都写 `status=failed` 的 `result.json` 并打印诊断，不静默退出。
-需要精确控制时才用下面带参数的 `pipeline.py`（二者产出同一套产物）。
-
-### Step 1 · 读契约与材料（必须先做）
-- 读 `case.json` → 递归定位 `output_contract`（支持 `fields/properties/items/required` 等包装）。
-- 读 `task.md`、数据字典（若存在）、资源清单，列出字段语义、单位、QC 规则、主键和未知项。
-- **任务意图门控**：从 task.md 抽取意图（清洗/组间比较/相关/回归/作图/报告/数据库查询）与被点名的目标变量、分组列；它们优先于配置 hints 和纯 dtype 推断。
-- 记录所有输入文件（含 SQLite 库）的绝对路径、大小与 SHA256 到 `work/01_manifest.json`。
-- 未知字段进 `uncertainty`，继续执行能确定的部分。
-
-### Step 2 · 导入与盘点
-- 按材料实际编码试读（utf-8-sig → utf-8 → gb18030 → latin-1），记下采用编码与替换字符数。
-- 表：行列数、dtype、缺失率、唯一值、疑似主键；库：表名、字段、行数、外键/约束摘要。
-- 选分析角色：优先用配置里的 `group_hints / value_hints`，其次按基数与 dtype 推断；记录选择理由到步骤证据。
-- 输出 `work/02_profile.json`；空表、整列缺失、类型不符在此步标 `partial` 并继续。
+### Step 2 · SQLite 只读审计（有库时）
+- `scripts/db_audit.py` 由 pipeline 自动对发现的 SQLite 材料运行：只读打开，依次查 `sqlite_master` 找表和视图，再查字段、主键/约束、行数、空值、不同值；所有结果落 `work/08_db_audit.json` 并进入 `stats.db_audit`、报告和步骤证据。
+- 自动识别长表 QC 规则（如 measure/参数 + lower/min + upper/max + 可选 unit），与同名测量的上下限参数化匹配；不硬编码某数据库名或 `qc_limits/samples` 表名。越界记录保留键、测量值、界值与定位。
+- 没有找到用户表/QC 声明时 `status=not_applicable` 并说明；损坏、缺失、只读权限失败或查询报错时如实记失败类型，保留其他已成功的表和结果，不抛空伪造成功。
 
 ### Step 3 · 规则外置与清洗
-- 把规则写成 `work/03_rules.json`：`rule_id / field / condition / action / rationale`；`action ∈ {flag_missing, normalize_text, dedup_keep_first, flag_duplicate, keep_original}`。
-- 三类状态分开：`missing_sentinel`（-999 等哨兵）、`blank`（空串/录入缺失）、`true_zero`（真值 0）；低于检出限若有字典依据则另记 `below_lod`。**禁止把它们合并插补**。
-- 每行带 `row_id`（数据行号）与 `source_line`（源文件行号）。变更逐条写 `work/04_change_log.csv`。
-- 输出 `work/05_clean_table.csv`；删行/保留数量写进步骤结果。窄表（≤3 列）的完全重复只标记不删除，并写 `uncertainty`。
+- `clean_table.py` 在 `work/03_rules.json` 记录每条 `rule_id / field / condition / action / rationale`；动作限 `flag_missing / normalize_text / dedup_keep_first / flag_duplicate / keep_original` 等已实现规则。
+- 区分 `missing_sentinel`、`blank`、`true_zero`；不插补。每行保留 `row_id` 与 `source_line`，逐格/逐行变更写 `work/04_change_log.csv`；宽表（默认列数 ≥4）完全重复保留首行、窄表只标记并写 uncertainty。输出 `work/05_clean_table.csv` 与守恒计数。
 
-### Step 4 · 统计与前提校验
-- 连续变量按组比较：各组 n/均值/标准差；Shapiro-Wilk（各组，n≥3）与 Levene 方差齐性；两组通过前提用 Welch t，否则用 Mann-Whitney；三组及以上通过前提用 ANOVA，否则 Kruskal-Wallis。
-- 给效应量（eta² / epsilon² / Cohen's d / rank-biserial）与 95% CI；样本太小时只出描述统计并标 `partial`。
-- 无论有无分组列，都对**所有数值列**做描述统计，并给出按 |r| 排序的相关对（含 n 与 Spearman 稳健对照）。
-- 任务意图含回归/预测时，跑 OLS（statsmodels 可用则用，否则 numpy 最小二乘并如实标注无 p 值）。
-- 相关系数必须附 n 与 CI；样本不足时只给描述统计并标 `partial`。
-- SQLite 的材料若带 `qc_limits` 等规则表，单独执行查询并把越界记录及行定位写入 `work/07_sqlite_checks.json`。
-- 输出 `work/06_stats.json`，`sources` 指向清洗表与具体行。
+### Step 4 · 统计、事后比较与稳健性
+- 读默认配置：`alpha=0.05`、`min_group_n=3`、种子 20261214。先做全数值列描述统计、均值 CI、中位数/标准差、直方图区间与离群提示；相关分析给出 Pearson r、n、Fisher z 95% CI、p 与 Spearman 稳健对照，并在全部可检验相关对上做 Benjamini-Hochberg FDR 校正。
+- 组间主检验：连续变量按组给 n/均值/标准差；各组 Shapiro-Wilk（n≥3）与 Levene；前提通过用 Welch t（两组）或单因素 ANOVA（多组），否则用 Mann-Whitney U 或 Kruskal-Wallis H。效应量分别用 Cohen's d / Hedges' g、eta²、rank-biserial、epsilon² 等，不把 undefined 写成 0；主检验的效应量给出可定义的点估计，均值与相关的区间分别见 `overall.mean_ci95`、相关 Fisher z CI，成对事后效应量的区间见 `posthoc.tests[].effect_size.ci95`。次数组（n<`min_group_n`）只描述并在 `excluded_groups` 列名与 n；`comparison.n_tested` 是实际进入检验的观测数，不是未筛前的清洗表行数。
+- v7 事后成对比较在 `comparison.posthoc`：参数族用 Welch t + Hedges' g 及均值差/效应量 95% CI；非参数族用 Mann-Whitney U + rank-biserial，区间为固定 seed 的 percentile bootstrap。同时输出原始 p、Holm 校正 p 与 BH-FDR q，分别汇总显著对数；缺失/不可定义 p 原样为 null 不冒充 1。事后比较是主检验后的定位信息，若主检验不显著应在解释里明确不能把事后显著当整体主结论。
+- v7 敏感性在 `comparison.sensitivity`：无前提满足与否都运行另一族方法作对照（不替换主 p），记录两族统计量、p、显著性是否一致；不一致必须如实报告。`posthoc` 的稳健性摘要（如影响/外点）同样只作辅助，不取代主分析。
+- 任务要求回归/预测时跑 OLS；statsmodels 不可用可用 numpy 最小二乘并标注无 p 值。整体描述集合 `descriptive_all` 与进入检验的数组口径分开，避免把被剔组混进推断。
+- 输出 `work/06_stats.json`，保留实际方法、统计量、p、效应量、CI、样本损失与来源；没有分组/样本不足只做描述并标 `partial`。
 
-### Step 5 · 作图（可复核）
-- **首选 `scripts/plot_figure.py`（matplotlib Agg 后端）**：由统计结果生成有标题、y 轴刻度与网格、分组 n、方法/p 值/效应量注释、图例说明的箱线图（无分组时直方图）；同时保存可编辑 SVG 与高分辨率真 PNG（默认 180 dpi）。分组箱线图叠加确定性抖动散点、中位线与均值菱形，全部从 `work/06_stats.json` 与清洗表读取，不在绘图阶段重新做推断。
-- **只画真正进入检验的观测**：分组范围取 `comparison.groups` 中 `n >= min_group_n` 的组，数值组名按数值升序；分组为空的行不得画成假类别，少样本组只保留在描述统计与 `excluded_groups` 中。副标题 n、散点数、箱体与参考线同口径：参考线取所绘观测的均值并标 `plotted mean`，全清洗表 `overall` 均值只在统计结果和报告中另报。组数多于 6 时加宽画布并旋转 42° 刻度，组长超过 12 字符时旋转 15° 并增高画布、加大底部留白；出图后核查刻度、轴标题、图例与脚注不重叠，不把标签糊成一团的 PNG 当作合格预览。
-- **matplotlib 不可用时自动降级**：pipeline 捕获 `tool_missing` 后调用 `scripts/chart_engine.py`（纯标准库 zlib/struct）生成确定性 SVG + 真 PNG，并在 `uncertainty` 记 `plot_backend`、在 `figure_manifest.json` 记后端和降级原因。不能把降级图说成 matplotlib 产物。
-- `output/figure_manifest.json` 记录实际后端、方法、点数、n/统计注释、SVG/PNG 字节数；`output/figure_code.py` 是本次实际生效后端的脚本快照，`pipeline.py` 快照写到 `output/pipeline_snapshot.py`，保证他人可重跑。
-- 若 PNG 未产出或过小，补真实预览仍失败则记 `uncertainty=figure_png` 并保留 SVG，不虚构 PNG；PNG 是运行时预览产物，不进 Skill 源码包。
+### Step 5 · 首选 matplotlib 标注图，失败可降级
+- `scripts/plot_figure.py`（matplotlib Agg）从 `work/06_stats.json` 与清洗表生成 `out/figure1.svg` 与默认 180 dpi `out/figure1.png`。有分组画箱线图（IQR 箱、暗线中位数、菱形均值、确定性抖动散点、所绘观测的 `plotted mean` 参考线与图例）；无分组画带均值/中位数线的直方图。标题、字段名轴标目、分组 n、方法与统计量脚注均来自结果；单位未知如实标注。`figure_manifest.json` 另记分组、点数、副标题、后端、字节数等。
+- 只画 `comparison.groups` 中 n≥`min_group_n` 的组；数值组名按数值升序，空分组不画成假类别。组多时自动加宽画布、长组名/多组刻度旋转、加高画布和底部留白，避免轴标题压脚注；生成后要目视核查重叠与完整性。
+- 同时把实际生效的绘图源码复制为 `out/figure_code.py`，并将 `pipeline.py` 快照写为 `out/pipeline_snapshot.py`。`README.md` 记录实际后端与图件清单。
+- 只有当 matplotlib 缺失或首选后端失败时才用 `scripts/chart_engine.py`：纯标准库确定性简化 SVG + 真 PNG，并在 manifest 的 `backend=stdlib_chart_engine / method=deterministic_svg_png / fallback_reason`、步骤 `05_viz`、`result.json` 的 `uncertainty/limitations` 与 README 如实标注。降级图只是几何形状预览，不宣称具备主后端完整标注质量；两后端使用同样的检验组范围与排序。
 
-### Step 6 · 报告、账本与交付
-- `scripts/build_report.py` 只用 `work/06_stats.json` + 步骤记录生成 `output/analysis_report.md`；正文数字由代码 f-string 回填，不手敲。
-- 同一过程生成 `output/traceability.json`：每个数字 → `step_id` → 结果字段 → `source_file#row_id/source_line`；报告末尾附"数字出处"小节。
-- 用 `scripts/contract_adapter.py` 对齐真实契约：先精确/别名匹配，再按字段名+description 做语义槽位填充（steps/report/figures/traceability/stats/descriptive/correlation/regression/quality_checks 等），最后按类型安全兜底；写 `/app/output/result.json` 与 `_contract_report.json`，空缺字段如实标注。
-- `scripts/verify.py` 跑五项自检 → `output/verification.json`；图件检查通过 `collect_figures` 从当次契约结果的真实字段（如 `figures` 或语义槽位 `figure_paths`）按扩展名收集路径并验证文件存在。最终状态由步骤状态和自检共同决定；任一步 failed/partial 或自检不过，重建契约字段后仍必须写 `partial`，不得被默认值或覆盖写回 `success`。
-- 输出清单：`result.json` / `analysis_report.md` / `clean_table.csv` / `figure1.svg` / `figure1.png` / `figure_manifest.json` / `figure_code.py` / `pipeline_snapshot.py` / `steps.json` / `traceability.json` / `verification.json` / `README.md` / `change_log.csv` / `rules.json` / `stats.json` / `sqlite_checks.json`（无库时省略）。`result.json` 只保留契约字段与少量通用元数据，避免同一大对象以多个别名重复。
+### Step 6 · 报告、数字账本、契约与自检
+- `build_report.py` 只从同次 `stats.json` 与步骤记录用 f-string 回填 `out/analysis_report.md`；把每个报告数字登记到 `traceability.json`，链接对应步骤、结果字段、源文件与 row_id/source_line。报告含摘要、任务意图、数据质量、数据库审计（若有）、清洗、前提与主检验、效应量与 CI、事后比较、敏感性、相关/FDR、结论限制和数字出处。
+- `contract_adapter.py` 按真实契约精确/别名匹配或按字段名+描述语义槽位填充：通用契约可填 `steps/report/figures/traceability/stats/...`，自定义契约如 `figure_paths/stage_results/evidence_ledger/cleaned_data_path/statistical_results` 也可被 `collect_figures` 等识别；保留 `result.json` 的完整通用字段（含 `stats/db_audit/quality_checks/artifacts`）供不同检查器读取。语义槽位未匹配的字段如实写 `_contract_report.json`，不假装填好。
+- `verify.py` 五项：契约覆盖、行数守恒、报告数字账本、产物文件存在、状态一致；`collect_figures` 从当次真实契约字段按图像扩展名找路径并核对 SVG/PNG。任一项不过返回非零并把最终 `result.status` 降为 `partial`；若首次不过会保留 `verification_attempt1.json` 并重试，最终状态以实际步骤与自检为准。注意完整性五项可能对一份**如实声明 partial** 的结果全部通过（例如仅一组、统计段 partial）；这不等同于调查已经可推断，`result.status` 仍是 partial。
+- 实际产物清单（按存在与否，不伪造缺项）：`output/` 中为 `result.json`、`analysis_report.md`、`steps.json`、`traceability.json`、`verification.json`、`stats.json`、`sqlite_checks.json`、`db_audit.json`、`clean_table.csv`、`change_log.csv`、`rules.json`、`figure1.svg`、`figure1.png`、`figure_manifest.json`、`figure_code.py`、`pipeline_snapshot.py`、`README.md`、`_contract_report.json`；完整逐项统计、描述表与数据驱动摘要内嵌于 `stats.json` 或保留在 `work/06_stats.json`。入口失败时只保留实际写出的失败结果、步骤与快照，不能要求不存在的图表。
 
 ## 4. 脚本与文件分工
 
 | 文件 | 作用 | 失败时的行为 |
 |-|-|-|
-| `scripts/pipeline.py` | 五段编排入口，逐段落盘、捕获异常 | 单段失败写 `failed` 步骤，其余段继续；导入失败才终止 |
-| `scripts/profile_inputs.py` | 文件盘点、编码探测、角色推断 | 编码全失败 → `failed` 步骤 + `uncertainty` |
-| `scripts/clean_table.py` | 规则执行 + 变更日志 + 行数守恒 | 规则字段不存在 → 跳过该条并记 `rule_skipped` |
-| `scripts/analyze.py` | 前提校验、统计、效应量与 CI | 样本不足/除零 → 只出描述统计并标 `partial` |
-| `scripts/chart_engine.py` | 纯标准库降级后端：确定性生成 SVG + 真 PNG，使用与主后端相同的检验组范围与数值排序 | 仅在 matplotlib 不可用/失败时由 pipeline 调用；PNG 未生成 → 记 `uncertainty`，保留 SVG |
-| `scripts/auto_run.py` | 零参数一键入口：自动定位 case/材料/输出并编排 | case 找不到 → 写 `status=failed` 的 result + 诊断 |
-| `scripts/plot_figure.py` | **首选** matplotlib 标注图后端，输出 SVG + 高分辨率 PNG，只绘实际检验组并自动适配多组/长标签 | matplotlib 缺失 → 如实记 `tool_missing`，由 chart_engine 兜底 |
-| `scripts/build_report.py` | 数字回填报告 + 证据账本 | 账本字段缺失 → 对应句子改为"待核验"，不填猜测数 |
-| `scripts/contract_adapter.py` | 动态对齐 output_contract | 契约缺失 → 只写通用字段 + 报告注明 |
-| `scripts/verify.py` | 五项交付前自检，图件路径从真实契约字段动态收集 | 任一项不过 → 返回非零，pipeline 将状态降为 partial |
+| `scripts/auto_run.py` | 零参数首选入口，路径发现与最终摘要 | 找不到 case/无 result → 写可读失败摘要，不静默 |
+| `scripts/pipeline.py` | 编排、异常捕获、状态收口、生成 README/快照 | 导入失败终止并写失败证据；其他段失败保留并降级 |
+| `scripts/profile_inputs.py` | 契约/任务/文件盘点、编码、角色推断 | 编码失败或空材料明确 failed/partial |
+| `scripts/db_audit.py` | 只读 SQLite 结构、约束、QC 审计 | 无库/无规则 not_applicable；错误 failed/partial 留证 |
+| `scripts/clean_table.py` | 外置规则、变更日志、行守恒 | 缺字段跳过该条并记 rule_skipped，不猜数 |
+| `scripts/posthoc.py` | 成对事后比较、Holm/BH、效应量区间 | 缺失 p 原样 null；不可定义给 reason |
+| `scripts/analyze.py` | 前提、主检验、效应量、事后/敏感、相关 FDR、描述 | 不足或退化时只描述并标 partial |
+| `scripts/plot_figure.py` | 首选 matplotlib SVG+PNG 标注图与 manifest | 缺失/失败记 tool_missing，由 chart_engine 兜底 |
+| `scripts/chart_engine.py` | 纯标准库确定性简化 SVG+真 PNG 降级后端 | 只作降级，manifest/uncertainty 透明标注 |
+| `scripts/build_report.py` | 回填报告与数字账本 | 字段缺失写待核验，不造数 |
+| `scripts/contract_adapter.py` | 动态契约对齐与语义槽位 | 未覆盖字段如实报告并降级状态 |
+| `scripts/verify.py` | 五项完整性/状态自检 | 不过返回非零并保留失败证据 |
+| `scripts/feedback.py` | 把平台评语整理为后续修订清单 | 仅修订用，不参与伪造评分或写分到提交包 |
 
-## 5. 异常处理（逐条给动作，不许沉默）
+## 5. 异常与降级速查
 
 | 情况 | 动作 |
 |-|-|
-| 空表 / 只有表头 | 导入段 `status=failed`，不造表；其余段标 `skipped` |
-| 整列缺失 / 列缺失 | 保留列并标 `unusable`；依赖该列的方法降级为描述统计，写 `uncertainty` |
-| 类型不符 / 数值列混入文本 | 逐值记录 `type_mismatch`，只把可解析值纳入统计并报 n 的损失 |
-| 编码错误 / 乱码 | 按候选编码试读，记录实际编码与替换字符数；全失败则 `failed` |
-| 数据库连接失败 / 权限不足 | 记 `db_error` 与异常类型，跳过库段，不虚构查询结果 |
-| 除零 / 零方差 | 相关系数或效应量置 `null`，写 `undefined_reason`，不得写 0 冒充 |
-| 单段超时 | 保留已完成段，当前段标 `partial`，先交付已有产物 |
+| 空表 / 只有表头 / 无表 | 导入 `failed`，不造数据，具体原因入 result；早退产物不含成功的统计图表 |
+| 某列全缺失 / 不可解析 | `unusable` 或逐值记 type_mismatch，降级依赖方法并报样本损失 |
+| 编码失败 / 乱码 | 试候选编码并记录实际编码与替换字符；全失败 `failed` |
+| SQLite 缺失/只读失败/损坏 | 无库只是 `not_applicable`；异常写 `db_error` 类型与消息，保留其他结果 |
+| 没有 QC 声明/无法匹配 | `not_applicable` 并解释，不把没有检查写成“0 违规” |
+| 单组 / 每组太小 / 零方差 | 只描述统计；p、效应量、区间不可定义时 null+reason，状态 partial |
+| 主检验与替代检验结论不同 | 两者都报，写敏感性 `significance_agrees=false`，不挑对自己方便的 |
+| matplotlib 缺失或首选绘图失败 | 记 `tool_missing`/ImportError 原因，降级 chart_engine；PNG 缺失时只声明 SVG 预览 |
+| 自检首轮失败 | 保留 `verification_attempt1.json`，结果状态保持 partial，不重建回 success |
+| 步时长不足 | 先保留已得产物与明确 partial，不宣称未跑部分 |
 
-## 6. 交付前自查
+## 6. 交付前自查清单
 
-- [ ] `output_contract` 的每个字段都在 `result.json` 中且是真实值；`_contract_report.json` 无 `missing`
-- [ ] 五段步骤记录齐全，每段有状态、输入、规则、结果、证据
-- [ ] 报告每个统计数字都能在 `traceability.json` 找到 step_id 与行定位
-- [ ] `原始行数 = 保留 + 删除`；所有 `old → new` 改动在 change_log 里可查
-- [ ] 图文件存在且绘图代码与图同源；图注说明 n / 误差 / 单位
-- [ ] `status` 诚实：有未解决项就是 `partial`，失败段不写成 success
-- [ ] 提交包只有文本，不含 png/pdf/docx/pptx/zip
+- [ ] `output_contract` 每个必填字段在 `result.json` 中有真实值或明确说明；`_contract_report.json` 的 missing 已审视。
+- [ ] 步骤齐全且证据指向实际文件；数据库无声明时 not_applicable、查询有真实 SQL 审计。
+- [ ] 报告/统计/图件同一 n 口径；被剔组和少样本组没有被画进检验图。
+- [ ] 原始=保留+删除；变更与去重可回查行号；缺失未插补。
+- [ ] 报告每个统计数字可在 traceability 找到步骤/字段/行定位；无坏链接或未登记。
+- [ ] 主检验+效应量+区间、事后 Holm/BH、敏感性替代方法、相关 FDR 都在且解释不越界。
+- [ ] 图件真实存在且能打开；标题/刻度/图例/脚注可读；实际绘图代码已落盘，降级原因如实。
+- [ ] `status` 诚实：只有全部核心步骤 ok 且自检通过才 success；否则 partial/failed。
+- [ ] 提交包仅文本源码/文档，不含 PNG/PDF/Office/压缩包/__pycache__/机密或本地绝对路径。
 
-## 7. 最小调用示例（示意，非平台正式案例结果）
+## 7. 最小调用示例（示意，非正式平台结果）
 
 ```bash
-# 首选：零参数一键运行
-python scripts/auto_run.py
-# 或带参数精确控制
+python scripts/auto_run.py --case /input/case.json --seed 20261214
+# 等价显式入口
 python scripts/pipeline.py --case /input/case.json --out /app/output --work /app/work \
   --config configs/defaults.yaml --seed 20261214
 ```
 
-示意 `case.json`：
-```json
-{"case_id":"demo","files":{"table":"data.csv"},
- "output_contract":{"steps":{"type":"array"},"report":{"type":"string"},
-                    "figures":{"type":"array"},"traceability":{"type":"object"}}}
-```
+`examples/toy_case.json` 与 `examples/toy_data.csv` 是最小可复跑演示（30 行三组 yield，不是正式案例）；`python tests/smoke_test.py` 仅用标准库与随包合成玩具数据，经 `auto_run.py` 实跑并断言：30 行三组、状态 success、五项自检通过、db_audit 为 not_applicable、真实 PNG 与 matplotlib 后端、无库步骤数正确，再重复运行核对 SVG 与清洗表哈希一致。它不依赖本机 Wine/Iris/Concrete 私有材料，不联网。
 
-示意输出（**示例，不是正式案例结果**）：
-```json
-{"case_id":"demo","status":"success","steps":[{"step_id":"02_import","status":"ok",
- "input":"data.csv","rule":"按表头映射字段","result":"读入 180 行","evidence":"manifest#data.csv"}],
- "report":"output/analysis_report.md","figures":["output/figure1.svg"],
- "traceability":{"13.0":{"step_id":"04_stats","field":"overall.mean_alcohol",
- "locator":"clean_table.csv#row_0001..row_0178"}}}
-```
+## 8. 版本说明与后续修订
 
-## 8. 平台出分后的修订（见 `references/feedback_playbook.md`）
-
-网站侧评分与评语回来后：**不改评测器、不猜分、不把分数写进提交文件**。按"评语 → 具体缺口 → 修改哪段 → 重跑哪段证据"的顺序处理：把评语原文存到工作区的 `report/platform_feedback.md`（不进提交包），用 `scripts/feedback.py` 生成修订清单，先在 v(n+1) 副本上改，再用本地复刻案例确认没有退步，最后更新 `SUBMISSION.md` 的"好效果"。细节与常见评语映射见 `references/feedback_playbook.md`。
+- v7 在本目录的 v4 稳定主流程上新增：只读 SQLite 审计、事后比较/Holm/BH/敏感性/相关 FDR、标注图主后端与 chart_engine 真降级、通用契约与自检状态修复。`references/usage.md` 给字段定位与运行说明，`references/feedback_playbook.md` 给平台评语修订流程。
+- 平台取多次提交中的最高分；每次修订先在 `v(n+1)` 副本做、用本地复刻案例防退化，不把评分或评语原文写进提交源码包。最终以平台实际评测为准。

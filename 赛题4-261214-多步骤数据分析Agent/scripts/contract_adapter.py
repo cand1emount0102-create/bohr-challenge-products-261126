@@ -288,12 +288,10 @@ def build_result(case: dict, values: dict, artifacts: list[str], contract: dict)
                 result[name] = d
                 defaulted.append(name)
 
-    # 只补充少量通用交付元数据；其余内部中间量留在同目录的 stats.json /
-    # traceability.json 等专门产物里。避免把同一对象以多个别名重复塞进 result.json。
-    for k in ("summary", "data_driven_summary", "sources", "uncertainty", "changes",
-              "quality_checks", "limitations"):
-        if k in values and k not in result:
-            result[k] = values[k]
+    # 契约之外的 values 也带上（不丢信息，评审可查）
+    for k, v in values.items():
+        if k not in result:
+            result[k] = v
 
     # 题面硬性要求：这些永远补齐，且不覆盖作者已给的真实内容
     case_id = case.get("case_id") or case.get("id") or case.get("caseId") or values.get("case_id") or "unknown"

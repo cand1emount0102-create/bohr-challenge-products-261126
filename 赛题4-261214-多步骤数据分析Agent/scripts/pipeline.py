@@ -24,6 +24,7 @@ import yaml  # noqa: E402
 import analyze as analyze_mod  # noqa: E402
 import build_report as report_mod  # noqa: E402
 import clean_table as clean_mod  # noqa: E402
+import db_audit  # noqa: E402
 import profile_inputs as profile_mod  # noqa: E402
 from contract_adapter import build_result, find_contract  # noqa: E402
 
@@ -48,42 +49,8 @@ def add_step(steps, step_id, stage, status, inp, rule, result, evidence):
 
 
 def sqlite_checks(db_paths: list[str], work: str, out: str) -> dict:
-    payload = {"sources": [], "checks": [], "note": ""}
-    for path in db_paths:
-        try:
-            con = sqlite3.connect(path)
-            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            payload["sources"].append({"path": path, "tables": sorted(names)})
-            if "qc_limits" not in names or "samples" not in names:
-                continue
-            limits = con.execute("SELECT * FROM qc_limits").fetchall()
-            cols = [r[1] for r in con.execute("PRAGMA table_info(qc_limits)")]
-            li = {c: i for i, c in enumerate(cols)}
-            for row in limits:
-                measure = str(row[li.get("measure", 0)])
-                low, high = row[li.get("lower", 1)], row[li.get("upper", 2)]
-                if measure not in {r[1] for r in con.execute("PRAGMA table_info(samples)")}:
-                    payload["checks"].append({"measure": measure, "status": "skipped",
-                                              "reason": "samples 表中无同名字段"})
-                    continue
-                cur = con.execute(f'SELECT rowid FROM "samples" WHERE CAST("{measure}" AS REAL) < ? '
-                                  f'OR CAST("{measure}" AS REAL) > ?', (low, high))
-                rows = [r[0] for r in cur.fetchall()]
-                payload["checks"].append({"measure": measure, "lower": low, "upper": high,
-                                          "status": "ok", "out_of_range": len(rows),
-                                          "locators": [f"{os.path.basename(path)}#samples#rowid={r}" for r in rows[:50]],
-                                          "action": "flag_only"})
-            con.close()
-        except Exception as e:
-            payload["checks"].append({"status": "failed", "reason": f"{type(e).__name__}: {e}",
-                                      "action": "skip_db_stage"})
-    if not payload["sources"]:
-        payload["note"] = "本案例未提供 SQLite 库；数据库查询段不适用。"
-    os.makedirs(out, exist_ok=True)
-    for p in (os.path.join(work, "07_sqlite_checks.json"), os.path.join(out, "sqlite_checks.json")):
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2, default=str)
-    return payload
+    """兼容旧入口名称；实现为 v7 的只读通用审计引擎（含 v4 QC 语义）。"""
+    return db_audit.audit_databases(db_paths, work, out)
 
 
 def write_readme(path: str, stats: dict, summary: dict, figure_info: dict, seed: int) -> None:
@@ -94,17 +61,16 @@ def write_readme(path: str, stats: dict, summary: dict, figure_info: dict, seed:
 CSV/XLSX 表格与可选 SQLite 库的多步骤科研分析：导入、清洗、统计、作图、报告。
 
 ## 依赖
-Python 3.13、pandas、numpy、scipy、pyyaml；绘图**首选 matplotlib** 输出带完整标题、刻度、
-图例说明与统计注释的 SVG + PNG。若运行环境缺少 matplotlib，自动降级到 `chart_engine.py`
-（纯标准库 zlib/struct）生成确定性 SVG + 真 PNG，并在 `uncertainty` 与 `figure_manifest.json` 中注明。
-`auto_run.py` 为零参数一键入口，自动定位 case/材料目录/输出目录。
+Python 3.13、pandas、numpy、scipy、pyyaml；绘图首选 matplotlib（Agg）。没有 matplotlib 或
+主绘图进程失败时，如实记录原因并自动降级到 `chart_engine.py`（纯标准库 zlib/struct）生成
+确定性 SVG 与真 PNG；降级原因写入 `uncertainty` 与 `figure_manifest.json`。
 
 ## 示例（本次实跑，不是平台正式案例）
 ```bash
 python scripts/pipeline.py --case <case.json> --out <本目录> --work <work目录> \\
   --config configs/defaults.yaml --seed {seed}
 ```
-`pipeline_snapshot.py` 是本次执行的脚本快照，`figure_code.py` 是本次实际生效绘图后端的脚本。
+`pipeline_snapshot.py` 是本次执行的脚本快照，`figure_code.py` 是本次实际生效的绘图后端代码。
 分析列：{stats.get('value')}；分组列：{stats.get('group') or '无'}；
 原始行数：{summary.get('raw_rows')}；保留：{summary.get('kept_rows')}；删除：{summary.get('dropped_rows')}。
 seed={seed}，所有随机散点抖动由该 seed 决定。
@@ -115,8 +81,8 @@ seed={seed}，所有随机散点抖动由该 seed 决定。
 - `analysis_report.md`：可交回报告；`traceability.json`：报告数字 → 步骤 → 数据行账本。
 - `clean_table.csv` / `change_log.csv` / `rules.json` / `stats.json`：可复算材料。
 - `sqlite_checks.json`：SQLite 规则表越界检查；无库时说明不适用。
-- `figure1.svg` / `figure1.png` / `figure_manifest.json`：主图、PNG 预览、绘图后端清单；
-  `figure_code.py`：实际生效的绘图后端代码；`verification.json`：五项交付前自检。
+- `figure1.svg` / `figure1.png`（主后端或标准库降级后端可用时）/ `figure_manifest.json`：
+  主图、PNG 预览与后端清单；`figure_code.py`：实际绘图代码；`verification.json`：五项交付前自检。
 
 ## 边界与异常处理
 只标缺失不插补；不补造科学数据；不把真值 0 当缺失。以下情况会显式降级并在步骤里标记：
@@ -192,13 +158,19 @@ def main():
     # SQLite 规则检查：无库时也落一份"不适用"说明，避免下游产物缺失
     sql = sqlite_checks(ctx["inputs"]["dbs"], work, out)
     if ctx["inputs"]["dbs"]:
-        bad = [c for c in sql["checks"] if c.get("status") == "failed"]
-        n_oob = sum(int(c.get("out_of_range", 0)) for c in sql["checks"])
-        add_step(steps, "02_sqlite", "数据库查询", "partial" if bad else "ok",
+        sm = sql.get("summary") or {}
+        bad = list(sql.get("uncertainty") or [])
+        n_oob = int(sm.get("n_qc_out_of_range") or 0)
+        add_step(steps, "02_sqlite", "数据库查询", "partial" if sql.get("status") == "partial" else "ok",
                  f"{len(ctx['inputs']['dbs'])} 个 SQLite 库",
-                 "从 qc_limits 读取上下限，对 samples 逐字段查询越界行，只标记不改原值",
-                 f"越界记录 {n_oob} 条；失败 {len(bad)} 项", "output/sqlite_checks.json")
-        uncertainty += [{"item": "sqlite", "reason": c.get("reason", ""), "action": c.get("action")} for c in bad]
+                 "mode=ro 只读发现表/视图/字段/主键/外键；自动识别 QC 规则表并以参数化 SQL 查越界，只标记不改原值；每条 SQL 与结果留痕",
+                 f"可读库 {sm.get('n_readable')}/{sm.get('n_databases')}；表 {sm.get('n_tables')} 视图 {sm.get('n_views')} 列 {sm.get('n_columns')}；"
+                 f"QC 规则 {sm.get('n_qc_rules')} 条（执行 {sm.get('n_qc_evaluated')}，失败 {sm.get('n_qc_failed')}），越界记录 {n_oob} 条；"
+                 f"声明外键 {sm.get('n_declared_fks')}，孤儿 {sm.get('n_fk_orphans')}，重复主键组 {sm.get('n_pk_duplicate_groups')}；"
+                 f"可连接同名键 {sm.get('n_joinable_pairs')}/{sm.get('n_join_candidates')}；not_applicable {sm.get('n_not_applicable')}；审计 SQL {len(sql.get('queries') or [])} 条",
+                 "output/db_audit.json; output/sqlite_checks.json")
+        uncertainty += [{"item": c.get("item", "sqlite"), "reason": c.get("reason", ""), "action": c.get("action", "continue")}
+                        for c in bad]
 
     # Step 3 清洗
     clean = clean_mod.clean(ctx["df"], tp["path"], cfg, work)
@@ -212,33 +184,39 @@ def main():
 
     # Step 4 统计
     stats = analyze_mod.analyze(clean["df"], prof["roles"], cfg, work, cs, prof.get("dbs") or [], intent)
+    # 让报告账本中的 stats.json#db_audit.* 真正可解析：审计结果与统计结果同源落盘，而不是只在 result.json 顶层重复。
+    stats["db_audit"] = sql
     comp = stats.get("comparison") or {}
     overall = stats.get("overall") or {}
     stat_status = "ok" if stats.get("status") == "ok" else "partial"
     ci = overall.get("mean_ci95") or []
-    group_brief = "；".join(f"{g}:n={v.get('desc', {}).get('n')}"
-                           for g, v in (comp.get("groups") or {}).items())
+    post = comp.get("posthoc") or {}
+    tested_n = comp.get("n_tested")
+    tested_k = comp.get("k")
     add_step(steps, "04_stats", "统计", stat_status,
              f"清洗表 {cs['kept_rows']} 行，分析列 {stats.get('value')}，分组列 {stats.get('group')}",
              "按任务意图选方法；先做正态性/方差齐性/样本量校验，再选参数或非参数方法；"
              "同时报告效应量、CI、全数值列描述统计与相关矩阵",
-             f"n={_fmt(overall.get('n'))}, mean={_fmt(overall.get('mean'))}, "
+             f"描述 n={_fmt(overall.get('n'))}, mean={_fmt(overall.get('mean'))}, "
              f"median={_fmt(overall.get('median'))}, sd={_fmt(overall.get('sd'))}, "
              f"ci95=[{_fmt(ci[0]) if len(ci) > 0 else '不可定义'}, "
              f"{_fmt(ci[1]) if len(ci) > 1 else '不可定义'}], method={comp.get('method')}, "
-             f"p={_fmt(comp.get('p_value'))}, effect={_fmt((comp.get('effect_size') or {}).get('value'))}, "
-             f"groups={group_brief}, described_cols={len(stats.get('descriptive_all') or {})}, "
-             f"corr_pairs={len(stats.get('correlation_pairs') or [])}, "
+             f"推断 k={tested_k}, n={tested_n}, p={_fmt(comp.get('p_value'))}, "
+             f"effect={_fmt((comp.get('effect_size') or {}).get('value'))}, "
+             f"excluded_groups={comp.get('excluded_groups') or []}, "
+             f"posthoc={post.get('n_tests', 0)} 对/ Holm 显著 {post.get('n_significant_holm', 0)} 对, "
+             f"described_cols={len(stats.get('descriptive_all') or {})}, "
+             f"corr_pairs_reported={len(stats.get('correlation_pairs') or [])}, "
              f"regression={(stats.get('regression') or {}).get('status', 'not_requested')}",
              "work/06_stats.json")
     uncertainty += stats.get("uncertainty") or []
 
-    # Step 5 作图：matplotlib 首选（完整坐标轴/标注/统计注释）；不可用时
-    # 自动降级纯标准库 chart_engine，并把降级原因写进 uncertainty 与 manifest。
+    # Step 5 作图
     plot_out = os.path.join(out, "figure1.svg")
     png_out = os.path.join(out, "figure1.png")
     try:
-        code_target = os.path.join(out, "figure_code.py")
+        child_env = dict(os.environ)
+        child_env["PYTHONIOENCODING"] = "utf-8"
         stats_arg = os.path.join(work, "06_stats.json")
         clean_arg = os.path.join(work, "05_clean_table.csv")
 
@@ -256,9 +234,10 @@ def main():
             proc = subprocess.run([sys.executable, os.path.join(HERE, "plot_figure.py"),
                                    "--stats", stats_arg, "--clean", clean_arg,
                                    "--out", plot_out, "--png-out", png_out,
-                                   "--code-out", code_target, "--config", cfg_path,
-                                   "--seed", str(seed)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                                   "--code-out", os.path.join(out, "figure_code.py"),
+                                   "--config", cfg_path, "--seed", str(seed)],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  env=child_env, timeout=120)
             info = _last_json(proc.stdout)
             if proc.returncode != 0:
                 primary_failure = f"matplotlib 绘图进程退出码 {proc.returncode}: {proc.stderr[-300:]}"
@@ -270,74 +249,51 @@ def main():
             primary_failure = f"{type(e).__name__}: {e}"
 
         if primary_failure:
-            # 主后端不可用：如实记录原因，然后降级到纯标准库引擎。
+            # 主后端不可用或失败：如实记录原因，并用纯标准库引擎生成同源 SVG+真 PNG。
             fb = subprocess.run([sys.executable, os.path.join(HERE, "chart_engine.py"),
                                  "--stats", stats_arg, "--clean", clean_arg,
                                  "--out", plot_out, "--png-out", png_out],
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                env=child_env, timeout=120)
             if fb.returncode != 0 or not os.path.isfile(plot_out):
                 raise RuntimeError(f"主后端不可用（{primary_failure}）；降级后端也失败：{fb.stderr[-500:] or '未产出 SVG'}")
             fb_info = _last_json(fb.stdout)
-            fb_info.update({"backend": "stdlib_chart_engine", "fallback_reason": primary_failure,
-                            "matplotlib_version": info.get("matplotlib_version", "")})
+            fb_info.update({"backend": "stdlib_chart_engine", "fallback_reason": primary_failure})
             info = fb_info
-            shutil.copyfile(os.path.join(HERE, "chart_engine.py"), code_target)
+            shutil.copyfile(os.path.join(HERE, "chart_engine.py"), os.path.join(out, "figure_code.py"))
             uncertainty.append({"item": "plot_backend",
                                 "reason": f"matplotlib 不可用或失败（{primary_failure}）；已改用纯标准库 chart_engine 生成 SVG+PNG",
                                 "action": "fallback_used"})
-
         has_png = os.path.isfile(png_out) and os.path.getsize(png_out) > 100
-        if primary_failure == "" and not has_png:
-            # matplotlib 出了 SVG 但 PNG 写出异常：保留更好的 SVG，仅补一个真实 PNG 预览。
-            alt_png = os.path.join(work, "06_fallback_preview.png")
-            try:
-                subprocess.run([sys.executable, os.path.join(HERE, "chart_engine.py"),
-                                "--stats", stats_arg, "--clean", clean_arg,
-                                "--out", os.path.join(work, "06_fallback_preview.svg"),
-                                "--png-out", alt_png], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-                if os.path.isfile(alt_png) and os.path.getsize(alt_png) > 100:
-                    shutil.copyfile(alt_png, png_out)
-                    has_png = True
-                    info["png_backend"] = "stdlib_chart_engine_preview_only"
-            except Exception:
-                pass
         if not has_png:
-            uncertainty.append({"item": "figure_png", "reason": "PNG 未生成或过小",
-                                "action": "svg_only"})
-        png_bytes = info.get("png_bytes") or (os.path.getsize(png_out) if has_png else 0)
-        backend = info.get("backend") or ("matplotlib" if str(info.get("method", "")).startswith("matplotlib") else "stdlib_chart_engine")
-        manifest = {"svg": "figure1.svg", "png": "figure1.png" if has_png else None,
-                    "svg_bytes": os.path.getsize(plot_out) if os.path.isfile(plot_out) else 0,
-                    "png_bytes": png_bytes,
-                    "backend": backend,
-                    "method": info.get("method", "deterministic_svg_png"),
-                    "matplotlib_version": info.get("matplotlib_version", ""),
-                    "dpi": (cfg.get("plot") or {}).get("dpi", 180) if backend == "matplotlib" else None,
-                    "groups": info.get("groups") or [], "n_points": info.get("n_points"),
-                    "caption": info.get("caption", ""),
-                    "subtitle": info.get("subtitle", ""),
-                    "fallback_reason": info.get("fallback_reason", "")}
+            uncertainty.append({"item": "figure_png", "reason": "PNG 未生成或过小", "action": "svg_only"})
         with open(os.path.join(out, "figure_manifest.json"), "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
-        backend_label = "matplotlib 标注图" if backend == "matplotlib" else "chart_engine 纯标准库降级图"
+            json.dump({"svg": "figure1.svg", "png": "figure1.png" if has_png else None,
+                       "groups": info.get("groups") or [], "n_points": info.get("n_points"),
+                       "subtitle": info.get("subtitle", ""), "caption": info.get("caption", ""),
+                       "backend": info.get("backend", ""), "method": info.get("method", ""),
+                       "png_bytes": info.get("png_bytes", 0), "fallback_reason": info.get("fallback_reason", ""),
+                       "note": "图只画实际进入检验的组；少样本组与空分组仅保留在描述统计中"},
+                      f, ensure_ascii=False, indent=2)
         add_step(steps, "05_viz", "作图", "ok",
                  "work/06_stats.json + work/05_clean_table.csv",
-                 "首选 matplotlib 由统计结果生成带标题/轴标目/刻度/图例说明的 SVG 主图与高分辨率 PNG 预览；"
-                 "缺少 matplotlib 时如实记录并自动降级到 chart_engine 纯标准库引擎。图中 n、p 值、效应量只取自 stats.json。",
+                 "首选 matplotlib 由统计结果生成标注箱线图/直方图（SVG 主图 + PNG 预览，运行时产物）；"
+                 "缺少 matplotlib 时如实记录并降级到纯标准库 chart_engine；只画实际检验组，"
+                 "刻度含分组 n，脚注含方法/p 值/效应量/推断 n；本图由运行时从清洗表与统计结果生成",
                  f"figure1.svg；组数 {len(info.get('groups') or [])}；点数 {info.get('n_points')}；"
-                 f"PNG={'有' if has_png else '无'}({png_bytes} bytes)；后端 {backend}（{backend_label}）；"
-                 f"方法 {info.get('method', 'unknown')}；{info.get('subtitle', '')}",
+                 f"PNG={'有' if has_png else '无'}；后端 {info.get('backend', 'unknown')}；方法 {info.get('method', 'unknown')}；"
+                 f"{info.get('subtitle', '')}",
                  "output/figure1.svg; output/figure1.png; output/figure_code.py; output/figure_manifest.json")
     except Exception as e:
         info = {"subtitle": "绘图失败，未生成图", "ylabel": "value"}
         uncertainty.append({"item": "figure", "reason": f"{type(e).__name__}: {e}", "action": "tool_missing_or_failed"})
-        add_step(steps, "05_viz", "作图", "failed", "work/06_stats.json", "matplotlib 首选 / chart_engine 降级的 SVG+PNG 绘图",
+        add_step(steps, "05_viz", "作图", "failed", "work/06_stats.json", "SVG 绘图，缺失后端时降级",
                  f"绘图失败：{e}", "output/figure_code.py")
 
     # Step 6 报告 + 账本
     rep = report_mod.build(stats, steps, cs, info, prof,
                            os.path.join(out, "analysis_report.md"),
-                           os.path.join(out, "traceability.json"), plot_out)
+                           os.path.join(out, "traceability.json"), plot_out, sql_audit=sql)
     add_step(steps, "06_report", "报告", "ok",
              "work/06_stats.json + steps.json",
              "只用统计结果回填正文数字，同时生成数字→步骤→数据行账本",
@@ -353,8 +309,6 @@ def main():
             with open(dst, "w", encoding="utf-8") as f:
                 json.dump(src, f, ensure_ascii=False, indent=2, default=str)
     shutil.copyfile(os.path.join(work, "04_change_log.csv"), os.path.join(out, "change_log.csv"))
-    if os.path.isfile(os.path.join(out, "sqlite_checks.json")) is False:
-        shutil.copyfile(os.path.join(work, "07_sqlite_checks.json"), os.path.join(out, "sqlite_checks.json"))
     write_readme(os.path.join(out, "README.md"), stats, cs, info, seed)
 
     prelim = "success" if all(s["status"] == "ok" for s in steps) else "partial"
@@ -363,7 +317,7 @@ def main():
     figures = ["figure1.svg"] + (["figure1.png"] if os.path.isfile(png_out) else [])
     all_artifacts = ["analysis_report.md", "clean_table.csv", "figure1.svg", "figure_code.py",
                      "pipeline_snapshot.py", "steps.json", "traceability.json", "verification.json",
-                     "README.md", "change_log.csv", "rules.json", "stats.json", "sqlite_checks.json",
+                     "README.md", "change_log.csv", "rules.json", "stats.json", "sqlite_checks.json", "db_audit.json",
                      "figure_manifest.json"] + (["figure1.png"] if os.path.isfile(png_out) else [])
     values = {"case_id": case.get("case_id", "unknown"), "status": prelim,
               "steps": steps, "stage_results": steps, "workflow": steps,
@@ -382,7 +336,7 @@ def main():
               "overall": overall, "descriptive_all": stats.get("descriptive_all") or {},
               "correlation_pairs": stats.get("correlation_pairs") or [],
               "regression": stats.get("regression") or {"status": "not_requested"},
-              "sqlite_checks": sql, "quality_checks": {"status": "pending", "items": []},
+              "sqlite_checks": sql, "db_audit": sql, "quality_checks": {"status": "pending", "items": []},
               "code": ["figure_code.py", "pipeline_snapshot.py"],
               "artifacts": all_artifacts}
     artifacts = [p for p in values["artifacts"] if os.path.isfile(os.path.join(out, p))]
@@ -410,13 +364,10 @@ def main():
         verification = json.load(open(os.path.join(out, "verification.json"), encoding="utf-8"))
     except Exception:
         verification = {"status": "unavailable"}
-    final_status = "success" if v.returncode == 0 and all(s["status"] == "ok" for s in steps) else "partial"
     values["quality_checks"] = verification
-    values["status"] = final_status
+    values["status"] = result.get("status", prelim)
     values["steps"] = steps
     result, creport = build_result(case, values, artifacts, ctx["contract"] or {})
-    # 即使自定义契约没有 status 字段，通用状态也必须与自检结果一致。
-    result["status"] = final_status
     for name, obj in (("result.json", result), ("_contract_report.json", creport)):
         with open(os.path.join(out, name), "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, indent=2, default=str)

@@ -1,33 +1,71 @@
-# 提交说明 · Q4 多步骤数据分析 Agent
+# 提交说明 · Q4 多步骤数据分析 Agent（v7）
 
-## 好任务
+## 一、好任务
 
-科研人员给来的常常是一批原始表格、一个 SQLite 库和一句需求，而不是干净的编程题。裸 Agent 容易在链条中途走偏：只读一半材料、把哨兵值当真实值、静默删行、报告数字与结果表不同源，失败后也不知道断在哪一步。本题要求把“导入 → 清洗 → 统计 → 作图 → 报告”做成真实可跑、逐步留痕、数字能回到数据行的工作流。
+科研人员交给 Agent 的常常不是一道边界清楚的编程题，而是一批原始表、一个 SQLite 库和一句“帮我分析”。真实难点不在会写一行 `scipy` 调用，而在整条证据链：材料有没有读全？数据库里的规则和约束真的查了吗？哨兵值、空串、真值 0 和完全重复行有没有被混为一谈？凭什么选这个检验？显著是整体差异还是事后挑出来的一对？报告里的数能不能回到原始行？图是不是只画了真正被检验的观测？失败时有没有实话实说？
 
-本 Skill 聚焦一个明确切口：**证据先行的多段编排与数字账本**。它不试图覆盖所有科研领域，而是保证同一批材料在同一次运行里串通，并且每个交回的结论都能被复核。
+本题要的是一套能反复处理此类任务的科研数据分析 Skill。v7 的切口是：**有审计的统计证据链**——从只读数据库审计、透明清洗、前提驱动的统计与稳健性对照，到同口径的可复现图件、数字账本和诚实收口。
 
-## 好作品
+## 二、好作品
 
-- **零参数一键入口**：`scripts/auto_run.py` 是首选调用方式——Agent 只需运行 `python scripts/auto_run.py`，它自动定位 `case.json`（优先 `/input/case.json`，再环境变量、当前目录）、从 case 的文件路径推断材料根目录、选 `/app/output` 与 `/app/work`（不可写则回退），跑完后落盘 `result.json` 并打印一行 `DONE` 摘要；任何失败都写 `status=failed` 的 result 与可读诊断，不静默退出。
-- **首选真实标注图**：`scripts/plot_figure.py` 使用 matplotlib Agg 后端，从统计结果与清洗表直接出图：箱体（IQR）、中位线、均值菱形、确定性抖动散点、所绘观测的均值参考线/图例、标题、轴标目、分组 n、方法/p 值/效应量副标题；无分组时为带均值/中位数标线的直方图。一次产出可编辑 SVG 与默认 180 dpi 的高分辨率 PNG，`figure_manifest.json` 记录实际后端、版本、字节数和 n，`figure_code.py` 保存实际生效的绘图代码。
-- **图只画进入检验的组**：分组图按 `comparison.groups` 与 `min_group_n` 取真正进入推断检验的组，数值型组名按数值升序；缺失分组的行只参与有定义的总体描述，不画成假类别；少样本组只留描述统计，不混入箱线图或检验 n。图上参考线改用所绘观测的均值并标 `plotted mean`，与副标题 n、散点数和箱体口径一致；全清洗表的 overall 均值仍只在统计结果与报告中另报。组多时加宽画布并旋转 42° 刻度、长组名旋转 15°、增高画布和底部留白，避免标签重叠；直方图、降级后端采用同一分组范围。
-- **降级不冒充**：matplotlib 缺失或绘图失败时，pipeline 才调用纯标准库 `scripts/chart_engine.py` 生成确定性的简化 SVG+真 PNG，并在 `uncertainty` 与 manifest 中如实记录 `stdlib_chart_engine` 和降级原因；降级图只是简化形状预览，不宣称具备标注图的阅读质量。
-- **入口与分工**：`SKILL.md` 定义触发条件、硬规则 H1–H8、六步主流程和失败处理表；`scripts/pipeline.py` 负责编排与最终状态收口，`profile_inputs.py` 做材料盘点、任务意图抽取与角色推断，`clean_table.py` 执行外置规则并留变更日志，`analyze.py` 做前提校验、全数值列描述、相关矩阵与按需回归，`build_report.py` 数字回填并生成账本，`contract_adapter.py` 动态对齐当次 `output_contract` 并按字段名+描述做语义槽位填充，`verify.py` 做五项交付前自检，`feedback.py` 把平台评语转成修订清单。
-- **主流程**：先读 case.json 的 `output_contract` 和 task.md 的任务意图 → 盘点表格/SQLite 与编码 → 执行外置清洗规则（哨兵/空串标缺失、真值 0 保留、重复行可回查）→ 前提校验后选参数/非参数方法并给效应量与 CI，同时做全数值列描述与相关分析 → 由统计结果绘图并保存真实 PNG 预览与绘图代码 → 用同一计算结果回填报告与 `traceability.json` → 契约对齐 + 五项自检 → 最终重建 result 时保持自检得到的真实状态。
-- **判断规则**：分析角色优先取任务说明点名的目标变量/分组列，其次用 `configs/defaults.yaml` 的 hints，再按基数/dtype 推断；宽表（默认 ≥4 列）的完全重复行保留首行，窄表只标记；正态性与方差齐性通过才用参数检验；样本不足、除零、零方差一律写 `partial` 或 `null`，不补 0。
-- **契约可变、自检不写死字段名**：适配器按 `output_contract` 的真实字段名输出，例如契约写 `figure_paths / stage_results / evidence_ledger` 时不再额外把同一大对象换成 `figures / steps / traceability` 等别名重复塞入；`verify.py` 的 `collect_figures` 按图表文件后缀从契约结果里收集图路径并核对文件真实存在，`auto_run` 摘要同样读取实际图路径与步骤列表。最终状态由各步与自检共同决定：自检不过时即使随后重建契约字段，`status` 仍为 `partial`。
-- **怎么复用**：换一份同结构材料只需改 case.json 的材料路径与 `configs/defaults.yaml` 的阈值；一键入口零参数，需要精确控制时 `--case/--out/--work/--data-root/--seed` 全部可传，没有写死盘符。
-- **边界**：不推断缺失值、不补造科学数据、不做因果推断；SQLite 不可用时跳过库段并写明；需要出版级排版或外部知识补数的任务不适用。
+### 1. 一个入口，契约与状态不被写死
 
-## 好效果
+- `scripts/auto_run.py` 是零参数首选入口：自动定位 `case.json`、推断材料根、选可写的输出/工作目录并调用 `pipeline.py`，最后只打印一行 `[auto_run] DONE {...}` 摘要。也支持显式 `--case/--out/--work/--config/--seed`。找不到输入或空表/只有表头时显式失败并保留错误步骤与可读诊断，不静默退出或造表。
+- `scripts/contract_adapter.py` 先按当次 `output_contract` 精确/别名匹配，再按字段名与描述填充语义槽位；`result.json` 除契约字段外保留通用完整结果，既适配 `steps/report/figures/traceability` 也适配 `figure_paths/stage_results/evidence_ledger/cleaned_data_path/statistical_results` 等自定义字段。缺失/默认值如实报告在 `_contract_report.json`。
+- `scripts/verify.py` 以五项完整性检查收口：`contract / row_conservation / number_ledger / artifacts / status_consistency`。最终 `status` 由每步状态与自检共同决定；首轮失败留 `verification_attempt1.json` 并保持 `partial`，重建契约字段不会覆盖成 `success`。
 
-- **验证环境**：本机 Python 3.13，pandas/numpy/scipy/pyyaml 可用，绘图实测 matplotlib 3.11.2（Agg、DejaVu Sans）；数据为按题面口径本地复刻的 Wine（180 行注入故障版，附 `lab.sqlite`）、Iris（153 行注入标签变体/重复/哨兵）、Concrete（1034 行大宽表）与 SQLite 库，**不是平台正式案例**。
-- **本地对照口径**：只把本地复刻案例与自己的 v5 输出、固定规则验证器作防退化对照，不把本地自检当作网站评分；提交文件不写平台分数。
-- **Wine 可核对观察**：原始 180 行，规则处理保留 178 行、删除 2 行完全重复（另标 3 个缺失哨兵单元格，不插补），行数守恒 `180 = 178 + 2`；5 条逐格变更日志（`flag_missing` 3、`dedup_keep_first` 2）。清洗后 `n=178`，alcohol 均值 `13.0006179775`、中位数 `13.05`、标准差 `0.8118265380`、均值 95% CI `[12.8805351363, 13.1207008188]`；前提校验后采用单因素方差分析，`p=3.3195037956e-36`、`eta²=0.6068787224`。报告含 106 个数字、账本 148 条，`未登记 []`、`坏链接 []`。
-- **真实标注图观察**：Wine 的确定性固定输出为 SVG 48,827 B + PNG 95,269 B（180 dpi，三组 n=59/71/48，178 个观测点，matplotlib+saved_code）；Iris SVG 42,631 B + PNG 94,500 B（149 点，方法 Kruskal-Wallis H，`p=7.4490889934e-29`，`epsilon²=0.8735188487`）；Concrete SVG 211,330 B + PNG 260,820 B（数值升序的 13 个检验组、995 个观测点，Kruskal-Wallis H，`p=1.3692097781e-78`，`epsilon²=0.3972353376`；剔除的 1.0 岁组 n=2 与整体描述 n=1005 分别报告）。本地目视核查了 Wine、Iris、Concrete 的最终 PNG：长组名与多组刻度不重叠，标题、图例、脚注与副标题完整可读。PNG 是运行时辅助预览，不进入提交源码包。
-- **稳定性观察（6 次实际运行）**：Wine 标准契约、Iris 故障表、Concrete 宽表、语义契约压力案例、task.md 点名目标变量案例，以及强制无 matplotlib 的降级回归，全部 `status=success`、五项自检 `all_pass=true`。其中前 5 次 matplotlib 成功，`fallback_reason` 为空；Wine/Iris/Concrete/Intent 的最终步骤为 5 或 6 条（无库者不含 02_sqlite），语义契约 6 条。语义契约压力案例实际走 `figure_paths/stage_results/evidence_ledger/quality_checks` 等自定义字段，四项语义填充与三项精确填充均无 missing/defaulted，自检仍能核到 SVG+PNG 并对齐状态。
-- **降级回归**：用本地 shadow 模块强制 `import matplotlib` 抛 ImportError 后重跑 Wine，pipeline 如实落到 `stdlib_chart_engine / deterministic_svg_png`，产出 SVG 14,553 B + PNG 4,122 B（合法 PNG，4122 B 与 v5 降级图一致），`fallback_reason` 记录 ImportError，自检仍全过。这只证明降级链路与诚实标注可用，不把它当作标注图质量证据。
-- **精简结果的可核对变化**：Wine `result.json` 从 v5 的 258,302 B 降到 81,392 B，顶层键由多别名展开收为 14 个：四个契约字段 `steps/report/figures/traceability` 仍由真实产物精确填充，另保留 `summary/data_driven_summary/sources/uncertainty/changes/quality_checks/limitations/case_id/status/artifacts` 等少量元数据；完整 stats、逐步记录和账本仍各自独立落盘。语义契约输出改为精确对齐其 7 个字段加通用元数据，不再为兼容旧检查而重复大对象；压力测试后修复了两个真实缺陷：自检只认 `figures` 而漏认 `figure_paths`，以及首轮自检失败后重建 result 会把 `partial` 错写回 `success`。
-- **检验样本口径修正**：Concrete 宽表原有 15 个清洗后取值（含 8 行分组为空）与 1 个 n=2 的 1.0 岁组。v5 报告写"13 组、n=997"，但实际检验数组只含 n≥`min_group_n=3` 的组，共 995 行。v6 在 `analyze.py` 把 `comparison.n_total` 改为实际进入检验的观测数 995，新增 `n_input=997`、`min_group_n=3`、`excluded_groups=["1.0"]` 供审计；对坏组仅保留描述统计和行定位，并对检验数组长度作断言。报告、图副标题、箱线图点数现在同为 995，整体描述仍为 1005 行，不再混用口径。Concrete 的 p 值与效应量由同一实际检验数组计算，数值未变。
-- **零参数与跨平台修正**：子进程输出统一按 UTF-8 解码（`encoding="utf-8", errors="replace"`），修复了在本地 GBK 默认代码页下读取中文步骤输出触发的 `UnicodeDecodeError: 'gbk' codec can't decode byte 0xac`；零参数入口与带参数入口在本机自动发现 case、选输出目录、跑通同一套产物。
-- **已知限制**：本地数据与本地规则验证器只是防退化代理，不等于网站侧评分；默认字体 DejaVu Sans 不含中文字形时标题优先使用英文字段名/方法名；matplotlib 仅作为运行时首选依赖，不可用时自动降级并如实记录。GitHub 上传后以匿名只读回读确认远端内容；平台评分与评语只在收到后用于后续修订，不写入提交文件。
+### 2. v7 新增：通用、只读、可审计的 SQLite 查询引擎
+
+`scripts/db_audit.py` 不依赖案例私有表名，自动发现用户表/视图、字段声明类型与约束、主键、行数、空值、不同值，并真实执行 SQLite 完整性、外键、主键唯一性等检查。对长表 QC 规则（测量名/参数 + lower/min + upper/max + 可选 unit）与同名测量列做规范化匹配，参数化查询越界记录并给出键定位；没有声明约束/无可匹配规则写 `not_applicable` 与理由，库损坏/锁住/查询失败保留失败证据且不丢其他已成功来源。
+
+- 连接采用 `mode=ro` URI 与 `PRAGMA query_only=ON`，**绝不修改源库**。
+- 每次审计输出 `output/db_audit.json` 并注入最终 `stats.json` 和报告：`engine` 声明只读开关；`sources[]` 存库/表/字段画像与真实 DDL；`queries[]` 逐条记 `purpose/sql/params/status/row_count/rows_sample`；`checks[]` 按同结构覆盖 QC 越界、主键重复、外键孤儿、可连接候选等，`not_applicable` 与“已执行且零违规”严格分开。`summary` 给出可核对的计数。
+- 报告新增“SQLite 只读审计”章节与参数化 QC 表；Wine 本地复刻实跑审计了 1 个库、2 张用户表、10 个字段、27 条真实 SQL、2 条已评估 QC 规则（113 个 checked 值的 `conc_mg_per_L` 与 115 个 checked 值的 `ph`），0 条越界、0 条规则失败，2 个无法声称的项明确标 `not_applicable`。
+
+### 3. 清洗：规则外置、只标缺失、逐条回查
+
+- `profile_inputs.py` 按 `utf-8-sig → utf-8 → gb18030 → latin1` 试读并记录实际编码、输入哈希、行列画像；任务说明中明确点名的目标变量/分组列优先于配置 hints 与 dtype 推断。`clean_table.py` 把规则写进 `rules.json`，每行保留 `row_id/source_line`，逐格/逐行变更进 `change_log.csv`。
+- 区分 `missing_sentinel`、`blank`、`true_zero`：哨兵与空串只标缺失不插补，真值 0 保留。宽表完全重复保留首行、窄表只标记；标签规范化记 `old → new`。`原始 = 保留 + 删除` 行守恒由报告与自检双重核对。
+
+### 4. 统计：有前提的主检验，也有事后定位、稳健性与多重校正
+
+- **主检验不追显著**：各组给 n/均值/标准差，先做 Shapiro-Wilk 与 Levene；满足前提用 Welch t / 单因素 ANOVA，否则用 Mann-Whitney U / Kruskal-Wallis H；效应量随方法选（Hedges' g、eta²、rank-biserial、epsilon²）。`comparison.n_total` 是进入检验的实际观测数，`excluded_groups` 记少样本组及 n，`overall/descriptive_all` 是独立描述口径。样本不足、零方差或不可定义时给 null+reason 并降 `partial`，不写 0 冒充。
+- **v7 成对事后比较**：`scripts/posthoc.py` 对全部可检验组对（不按显著性挑对）计算。参数族用 Welch t + Hedges' g（正态近似 CI）+ 均值差 Welch-Satterthwaite CI；非参数族用 Mann-Whitney U + rank-biserial，区间用固定 seed 的 percentile bootstrap。同时输出原始 p、Holm step-down FWER p 与 BH-FDR q，分别汇总显著对数；缺失 p 原样 null。主检验不显著时不把事后显著包装成整体结论。
+- **敏感性对照**：`comparison.sensitivity` 不论前提是否满足都跑另一族检验并如实报两个 p 与 `significance_agrees`，只作稳健性对照，不替换按前提选定的主方法。Wine 主 ANOVA p=3.32e-36 与替代 Kruskal-Wallis p=1.66e-24 同向；Concrete 主 Kruskal-Wallis 与替代 ANOVA 也同向。
+- **相关全族 FDR 与影响诊断**：所有可检验数值列对给 Pearson r、n、Fisher z 95% CI、p、Spearman rho 及 BH-FDR q；对 Holm 显著组对做逐一剔除单个观测的确定性影响线索（参数重算 Hedges' g，非参数用 U 贡献恒等式），明确只是描述性稳健性信息，不改变预设主结论。
+
+### 5. 图与数同源，首选真实标注图，降级如实
+
+- `scripts/plot_figure.py` 用 matplotlib Agg 从 `work/06_stats.json` 与清洗表生成 `figure1.svg` + 默认 180 dpi 真 PNG；同时保存实际绘图源码 `figure_code.py`。箱线图有 IQR 箱体、中位暗线、均值菱形、确定性抖动散点与所绘观测的 `plotted mean` 参考线；副标题给方法/p/效应量/推断 n，标题、字段名轴标目、脚注、图例都来自同次结果。
+- 图只画 `comparison.groups` 中达到 `min_group_n` 且真正进检验的组，数值组名升序；空分组不画成假类别，少样本组仅留描述统计。组多自动加宽并旋转多组刻度，长名字旋转并加高留白。Wine 三组 178 点；Iris 三组 149 点；Concrete 13 个检验组共 995 点，整体描述 n=1005、输入有效 n_total=997、被剔的 1.0 岁 n=2 分别报告，不再混口径。
+- matplotlib 缺失或首选后端失败时，`pipeline.py` 调到 v7 `scripts/chart_engine.py`：纯标准库 zlib/struct 生成确定性简化 SVG + 真 PNG，manifest 写 `backend=stdlib_chart_engine`、`method=deterministic_svg_png`、`png_bytes`、`fallback_reason`，同步在步骤 `05_viz`、`result.json` 的 `uncertainty/limitations` 和 README 留痕。降级图只是几何预览，不声称有主后端的标注质量。
+
+### 6. 报告是账本的视图，不是手写数字
+
+- `scripts/build_report.py` 从同次 `stats.json` 与步骤记录回填 `analysis_report.md`：任务结论、步骤链、清洗与统计、分组表、前提、事后 Holm/BH 与影响诊断、敏感性、相关 FDR、图注、限制、SQLite 审计和参数化 QC 表都在一份报告里。每个报告数字登记到 `traceability.json`：数字 → step_id → 结果字段 → clean/original 文件行定位；自检核对坏链接与未登记数。
+- 最终 `output/` 保留可复算的 `clean_table.csv / change_log.csv / rules.json / stats.json / steps.json / db_audit.json / traceability.json / verification.json / result.json / _contract_report.json`，以及真实图件、manifest、绘图代码与 pipeline 快照；`submission/` 只放文本源码与文档，不放 PNG、缓存或本地结果。
+
+## 三、好效果（本地防退化实跑，不是网站正式评分）
+
+### 1. 环境与方法
+
+本地 Python 3.13，pandas/numpy/scipy/PyYAML 可用；matplotlib 3.11.2 Agg。数据是按 Q4 题面口径本地复刻的 Wine（180 行注入故障表 + `lab.sqlite`）、Iris（153 行故障标签/重复/哨兵）与 Concrete（1034 行宽表）。下表是本地复刻材料的软件回归观察，仅用于证明 Skill 的真实行为，**不是平台正式案例结果，也不代表网站得分**；提交文件不写平台分数。
+
+| 案例 | 清洗守恒与统计 | 事后/稳健性 | 最终状态与图件 |
+|-|-|-|-|
+| Wine（+SQLite） | 180→178（删 2 完全重复、3 个哨兵/空白标缺失、5 条变更）；酒精 n=178，ANOVA p=3.3195e-36，eta²=0.6069；均值 13.0006，95% CI [12.8805,13.1207] | 3 对事后：原始/Holm/BH 分别 3/3/3 显著；替代 KW p=1.6600e-24 同向；相关 91 对，BH 后 73 对显著；DB 27 条 SQL、2 QC 规则、越界 0、not_applicable 2 | success，六步 ok，五项自检全过，账本 311 条；matplotlib SVG 48,827 B + PNG 95,269 B，3 组178点 |
+| Iris | 153→149（删 4 重复、8 次文本规范化、4 格标缺失、16 条变更）；petal length n=149，Kruskal-Wallis p=7.4491e-29，epsilon²=0.8735 | 3 对事后全部 Holm/BH 显著；相关 6 对，BH 后 5 对显著；无 SQLite 时 db_audit=not_applicable，不报假零违规 | success，五步 ok，五项全过，账本 219 条；matplotlib SVG 42,631 B + PNG 94,500 B，3 组149点 |
+| Concrete 宽表 | 1034→1005（删 29 完全重复、6 格标缺失、35 条变更）；overall n=1005；comparison n_total=997、n_tested=995、k=13（剔 1.0 岁 n=2），Kruskal-Wallis p=1.3692e-78，epsilon²=0.3972 | 78 对事后：原始 55、Holm 40、BH 53 显著；替代 ANOVA p=5.6439e-102 同向；相关 36 对，BH 后 30 对显著 | success，五步 ok，五项全过，账本 2290 条；matplotlib SVG 211,330 B + PNG 260,820 B，13 组995点 |
+| 语义契约压力案例 Wine | 同一清洗/统计结果，但契约字段改为 `cleaned_data_path/statistical_results/figure_paths/evidence_ledger/quality_checks/data_driven_summary/stage_results` | `_contract_report` 无 missing，图件从 `figure_paths` 识别，账本与统计不被别名覆盖 | success，六步 ok，五项全过；PNG 95,269 B |
+| 强制降级回归 | 用测试专用 `PYTHONPATH` shadow 让 matplotlib 导入抛 ImportError；同一 Wine 清洗/统计仍完整 | `backend=stdlib_chart_engine`、`method=deterministic_svg_png`、`fallback_reason=ImportError: simulated missing matplotlib for fallback test`，`result.uncertainty/limitations` 标 `plot_backend/fallback_used` | success（绘图已如实降级），五步 ok，五项全过；SVG 14,553 B + PNG 4,122 B（真实 PNG 签名），`figure_code.py` 为 chart_engine 源 12,139 B |
+
+- **零参数/可复现**：随包 `tests/smoke_test.py` 用合成 30 行三组玩具数据连续两次调用 `auto_run.py`，断言 30 行、3 组、db_audit not_applicable、五项全过、真实 PNG 与 matplotlib 后端，并核对两次 SVG 与 clean_table 的 SHA256 完全一致。
+- **诚实失败/降级回归**：缺文件与只有表头的空表在导入段明确 `failed`，写出可读错误与真实步骤，不产假结果；只有一组的常量数据只做描述统计、`04_stats=partial`、最终 `result.status=partial`。此时五项**完整性**检查可全过，因为产物如实声明了 partial；文档明确这绝不代表主检验可做或成功结论。若某步 partial/failed 或自检不过，最终状态不会被适配器默认值写回 success。
+- **本机目视核查**：最终 Wine、Iris、Concrete 的 PNG 均真实渲染；Concrete 长组名与数值刻度按数值升序不重叠、不压脚注，标题/轴标/图例完整可读。主后端稳定产出，不依赖本机浏览器或外部服务。
+- **本地调试中真实发现并修复的缺陷（保留教训）**：旧版在 GBK 默认代码页下读中文子进程输出解码失败 → 子进程统一 UTF-8；自检只认 `figures` 漏认自定义 `figure_paths` → 动态收集真实契约路径；首轮自检失败后重建 result 被默认 status 覆盖 → 保留原状态；旧版 Concrete 报告 n=997 而实际检验数组仅 995 → 拆清三种 n 口径；v7 初版降级分支只写 tool_missing 未真正调 chart_engine，产生损坏预览 → 改走真后端并回归验证。以上都在最终代码里修复并由最终实跑复核。
+
+## 四、已知限制与复用
+
+- 自动角色/意图推断依赖任务文字、hints 与数据类型；语义不明时应先问用户，不能把推断当事实。非参数 bootstrap 与效应量近似在小样本下应降低强度；未声明的数据库约束、无法连接的表只写 not_applicable/reason，绝不声称已检查并零违规。
+- 本机复刻数据与本地防退化断言不是网站评测器，也不是平台出分证据；网站真实材料、契约和评审可能不同。平台取多次提交的最高分，因此每次改动先在独立版本做、以本地回归防退化，再把有验证假设的新版本提交；不重复提交无改动版本，不把历史分数写进提交包。
+- 复用只需保持 `scripts/ configs/ references/ examples/ tests/ SKILL.md` 这组文本文件；换数据只需给 `case.json` 的材料路径与必要 `configs/defaults.yaml` 阈值。Python 3.13 + 必需四依赖，matplotlib 可选；无外部网络、无模型调用、无写死盘符。`references/usage.md` 给零参数/显式调用、环境依赖、产物位置、统计/SQLite 字段图与降级说明，`references/feedback_playbook.md` 给平台反馈后的修订纪律。

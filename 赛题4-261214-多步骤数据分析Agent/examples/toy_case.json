@@ -1,0 +1,28 @@
+{
+  "case_id": "synthetic-toy-demo",
+  "note": "SYNTHETIC TOY DATA for smoke testing only; not scientific evidence and not a platform case.",
+  "title": "Synthetic toy smoke test",
+  "files": {
+    "table": "toy_data.csv"
+  },
+  "output_contract": {
+    "steps": {
+      "type": "array",
+      "required": true,
+      "description": "每步：输入/规则/结果/状态"
+    },
+    "report": {
+      "type": "string",
+      "required": true
+    },
+    "figures": {
+      "type": "array",
+      "required": true
+    },
+    "traceability": {
+      "type": "object",
+      "required": true,
+      "description": "报告数字→步骤→数据行的回溯"
+    }
+  }
+}

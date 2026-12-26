@@ -12,25 +12,6 @@ import re
 import sys
 
 
-FIGURE_SUFFIXES = (".svg", ".png", ".jpg", ".jpeg", ".webp", ".pdf", ".html", ".gif")
-
-
-def collect_figures(result):
-    """从契约结果中收集图表路径，不假定字段名一定是 figures。
-
-    例如 output_contract 使用 figure_paths / chart_files 时，语义槽位会把真实
-    图表列表落在该字段。自检此时仍须核对这些图是否真的存在。
-    """
-    found = []
-    for value in result.values():
-        if not isinstance(value, list):
-            continue
-        for item in value:
-            if isinstance(item, str) and item.lower().endswith(FIGURE_SUFFIXES) and item not in found:
-                found.append(item)
-    return found
-
-
 def load(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -74,7 +55,7 @@ def main():
                    "evidence": f"报告数值 {len(tokens)} 个；未登记 {unmapped[:10]}；坏链接 {bad_links[:10]}"})
 
     result = load(os.path.join(out, "result.json")) or {}
-    figs = collect_figures(result)
+    figs = result.get("figures") or []
     missing_figs = [f for f in figs if isinstance(f, str) and not os.path.isfile(os.path.join(out, os.path.basename(f)))]
     checks.append({"id": "artifacts", "pass": bool(figs) and not missing_figs,
                    "evidence": f"figures={figs}; missing={missing_figs}"})

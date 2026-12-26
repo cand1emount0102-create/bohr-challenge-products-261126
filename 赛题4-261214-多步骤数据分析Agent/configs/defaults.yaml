@@ -21,6 +21,8 @@ cleaning:
 plot:
   width: 7.2
   height: 4.6
+  # 运行时 PNG 预览的分辨率；SVG 主图仍为矢量且不依赖此值。
+  # 提交包不打包 PNG，由平台运行时按此配置重新生成。
   dpi: 180
   font_family: DejaVu Sans
   show_points: true

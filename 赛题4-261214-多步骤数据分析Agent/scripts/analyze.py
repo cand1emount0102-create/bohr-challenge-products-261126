@@ -11,6 +11,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats as sps
 
+from posthoc import bh_adjust, pairwise_tests
+
 
 def _f(x):
     try:
@@ -21,8 +23,18 @@ def _f(x):
 
 
 def _rows(series: pd.Series, limit=20) -> list[str]:
-    idx = series.reset_index(drop=True).index[:limit]
-    return [f"row_{i + 1:06d}" for i in idx]
+    """返回真实清洗表行号（优先 _row_id 索引），而不是当前 Series 的相对位置。"""
+    out = []
+    for i in series.index[:limit]:
+        s = str(i)
+        if s.startswith("row_"):
+            out.append(s)
+        else:
+            try:
+                out.append(f"row_{int(i) + 1:06d}")
+            except (TypeError, ValueError):
+                out.append(s)
+    return out
 
 
 def describe(x: pd.Series) -> dict:
@@ -49,28 +61,37 @@ def describe(x: pd.Series) -> dict:
 
 
 def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
-    alpha = float((cfg.get("analysis") or {}).get("alpha", 0.05))
-    min_n = int((cfg.get("analysis") or {}).get("min_group_n", 3))
+    acfg = cfg.get("analysis") or {}
+    alpha = float(acfg.get("alpha", 0.05))
+    min_n = int(acfg.get("min_group_n", 3))
+    ci_level = float(acfg.get("ci_level", 0.95))
+    n_boot = int(acfg.get("bootstrap_iterations", 2000))
+    seed = int(cfg.get("seed", 20261214))
     work = df[[group, value]].dropna().copy()
     work[value] = pd.to_numeric(work[value], errors="coerce")
     work = work.dropna()
     groups = {}
+    full_rows = {}
     for g, sub in work.groupby(group, sort=True):
         groups[str(g)] = {"desc": describe(sub[value]),
                           "rows": _rows(sub[value])}
+        # 展示用 rows 只留前 20 个；影响诊断必须用完整的真实 _row_id 映射，不能退化成 b[28]。
+        full_rows[str(g)] = _rows(sub[value], limit=len(sub))
     usable = {k: v for k, v in groups.items() if v["desc"]["n"] >= min_n}
-    n_analyzed = int(sum(v["desc"]["n"] for v in usable.values()))
-    out = {"groups": groups, "n_total": n_analyzed, "k": len(usable),
-           "n_input": int(len(work)), "min_group_n": min_n,
-           "excluded_groups": [k for k in groups if k not in usable],
+    excluded = {k: v["desc"]["n"] for k, v in groups.items() if v["desc"]["n"] < min_n}
+    out = {"groups": groups, "n_total": int(len(work)), "n_tested": int(sum(v["desc"]["n"] for v in usable.values())),
+           "excluded_groups": [{"group": k, "n": v} for k, v in excluded.items()],
+           "k": len(usable),
            "alpha": alpha, "assumptions": {}, "method": "描述统计", "status": "ok"}
     if len(usable) < 2:
         out.update({"status": "partial", "reason": "可用组少于 2 或每组样本不足，只做描述统计"})
         return out
     arrays = []
+    names = []
     for k, v in usable.items():
         a = work.loc[work[group].astype(str) == k, value].astype(float).to_numpy()
         arrays.append(a)
+        names.append(k)
         if len(a) >= 3 and np.std(a, ddof=1) > 0:
             try:
                 p = _f(sps.shapiro(a[:500]).pvalue)
@@ -90,7 +111,6 @@ def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
     normal_ok = all(v.get("pass") is True for k, v in out["assumptions"].items() if k.startswith("normality_"))
     var_ok = out["assumptions"].get("equal_variance", {}).get("pass") is True
     all_arr = np.concatenate(arrays)
-    assert len(all_arr) == out["n_total"], "检验样本数必须与 n_total 一致"
     grand = float(np.mean(all_arr))
     try:
         if len(arrays) == 2:
@@ -107,7 +127,8 @@ def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
                 U = float(res.statistic)
                 out.update({"method": "Mann-Whitney U 检验", "statistic": _f(U), "p_value": _f(res.pvalue)})
                 n1, n2 = len(arrays[0]), len(arrays[1])
-                rb = 1 - 2 * U / (n1 * n2) if n1 * n2 else None
+                # 与 posthoc._rank_biserial 同方向：2U/(n1*n2)-1，正值表示第一组倾向更大。
+                rb = 2 * U / (n1 * n2) - 1 if n1 * n2 else None
                 out["effect_size"] = {"type": "rank_biserial", "value": _f(rb)}
         else:
             if normal_ok and var_ok:
@@ -127,13 +148,56 @@ def compare_groups(df: pd.DataFrame, group: str, value: str, cfg: dict) -> dict:
         out.update({"status": "partial", "reason": f"除零导致统计量不可定义：{e}"})
     except Exception as e:
         out.update({"status": "partial", "reason": f"检验执行失败（{type(e).__name__}）：{e}"})
+    # v7 M2：事后成对比较 + 多重校正；不改变上面主检验的选择与主 p 值。
+    if acfg.get("posthoc", True) and len(arrays) >= 2:
+        out["posthoc"] = pairwise_tests(arrays, names, out.get("method", ""), alpha,
+                                        ci_level=ci_level, n_boot=n_boot, seed=seed,
+                                        group_rows=[list(full_rows[k]) for k in names])
+        # 敏感性对照：不管理论前提是否满足，都尝试另一族方法并显式注明仅作对照。
+        primary_parametric = any(s in str(out.get("method", "")) for s in ("Welch", "ANOVA", "方差分析"))
+        try:
+            if len(arrays) == 2:
+                if primary_parametric:
+                    alt_name = "Mann-Whitney U 检验"
+                    alt = sps.mannwhitneyu(*arrays, alternative="two-sided")
+                else:
+                    alt_name = "Welch t 检验"
+                    alt = sps.ttest_ind(*arrays, equal_var=False)
+            else:
+                if primary_parametric:
+                    alt_name = "Kruskal-Wallis H 检验"
+                    alt = sps.kruskal(*arrays)
+                else:
+                    alt_name = "单因素方差分析 ANOVA"
+                    alt = sps.f_oneway(*arrays)
+            alt_p = _f(alt.pvalue)
+            p_main = _f(out.get("p_value"))
+            sens = {"primary_method": out.get("method"), "alternative_method": alt_name,
+                    "alternative_statistic": _f(alt.statistic), "alternative_p_value": alt_p,
+                    "alpha": alpha,
+                    "primary_significant": p_main is not None and p_main < alpha,
+                    "alternative_significant": alt_p is not None and alt_p < alpha,
+                    "significance_agrees": (p_main is not None and alt_p is not None and
+                                            (p_main < alpha) == (alt_p < alpha)),
+                    "status": "ok" if alt_p is not None else "undefined",
+                    "note": "替代方法只作敏感性/稳健性对照，不替代按前提选定的主方法；两族结论不一致时须同时报告。"}
+        except Exception as e:
+            sens = {"primary_method": out.get("method"), "alternative_method": None,
+                    "status": "tool_error", "reason": f"{type(e).__name__}: {e}",
+                    "note": "敏感性替代检验未能执行，不编造替代 p 值。"}
+        out["sensitivity"] = sens
     out["interpretation"] = (
-        f"{group} 共 {len(usable)} 组、n={out['n_total']} 进入检验"
-        f"（输入 {out['n_input']} 条；n<{min_n} 的组 {out['excluded_groups'] or '无'} 仅作描述、不参与检验）；"
-        f"选择 {out['method']}（前提：正态={normal_ok}，方差齐={var_ok}）。"
+        f"{group} 进入检验 {len(usable)} 组、n={out['n_tested']}；选择 {out['method']}（前提：正态={normal_ok}，方差齐={var_ok}）。"
         f"p={format_p(out.get('p_value'))}；效应量 {out.get('effect_size', {}).get('type', '-')}="
         f"{format_p(out.get('effect_size', {}).get('value'))}。"
+        + (f"另有 {len(excluded)} 个组样本量低于 min_group_n={min_n}，仅作描述、不进入推断：" +
+           "、".join(f"{k}（n={v}）" for k, v in excluded.items()) + "。" if excluded else "")
     )
+    post = out.get("posthoc") or {}
+    if post.get("tests"):
+        out["interpretation"] += (
+            f"事后成对比较 {post.get('n_tests')} 对（{post.get('method')}），"
+            f"Holm 校正后显著 {post.get('n_significant_holm')} 对，BH FDR 校正后显著 {post.get('n_significant_bh_fdr')} 对。")
     return out
 
 
@@ -187,10 +251,12 @@ def describe_all(df: pd.DataFrame, exclude: set[str] | None = None, limit: int =
     return out
 
 
-def correlation_pairs(df: pd.DataFrame, cols: list[str], limit: int = 8) -> list[dict]:
-    """数值列两两相关，按 |r| 排序，给 n 与稳健对照。"""
+def correlation_pairs(df: pd.DataFrame, cols: list[str], limit: int = 8,
+                      alpha: float = 0.05, return_meta: bool = False):
+    """数值列两两相关，按 |r| 排序；v7 在全部可检验对上做 BH FDR 校正。"""
     pairs = []
-    usable = [c for c in cols if c in df.columns][:8]
+    # 校正族必须覆盖全部入选数值列的可检验对；仅展示时再取 top limit。
+    usable = [c for c in cols if c in df.columns]
     for i, a in enumerate(usable):
         for b in usable[i + 1:]:
             x = pd.to_numeric(df[a], errors="coerce").astype(float)
@@ -205,8 +271,21 @@ def correlation_pairs(df: pd.DataFrame, cols: list[str], limit: int = 8) -> list
                 continue
             pairs.append({"a": a, "b": b, "n": int(ok.sum()), "r": _f(r), "p": _f(p),
                           "spearman_rho": _f(rho), "rows": _rows(x[ok], 12)})
-    pairs.sort(key=lambda d: abs(d["r"] or 0), reverse=True)
-    return pairs[:limit]
+    all_pairs = pairs
+    qvals = bh_adjust([p.get("p") for p in all_pairs])
+    for p, q in zip(all_pairs, qvals):
+        p["p_bh_fdr"] = q
+        p["bh_family_n"] = len(all_pairs)
+        p["alpha"] = alpha
+        p["significant_raw"] = p.get("p") is not None and p["p"] < alpha
+        p["significant_bh_fdr"] = q is not None and q < alpha
+    top = sorted(all_pairs, key=lambda d: abs(d["r"] or 0), reverse=True)[:limit]
+    meta = {"method": "Pearson 双侧 p 的 Benjamini-Hochberg FDR 校正",
+            "family": "all tested numeric-column pairs", "family_n": len(all_pairs),
+            "n_significant_raw": sum(bool(p.get("significant_raw")) for p in all_pairs),
+            "n_significant_bh_fdr": sum(bool(p.get("significant_bh_fdr")) for p in all_pairs),
+            "alpha": alpha, "n_reported": len(top), "reported_sorted_by": "abs(r)"}
+    return (top, meta) if return_meta else top
 
 
 def regression(df: pd.DataFrame, target: str, predictors: list[str]) -> dict:
@@ -247,6 +326,9 @@ def regression(df: pd.DataFrame, target: str, predictors: list[str]) -> dict:
 
 def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_summary: dict,
             sqlite_profile: list[dict], intent: dict | None = None) -> dict:
+    # 以清洗表的稳定 _row_id 作为索引，使分组/相关/影响诊断的 row_ids 真正指向原始行。
+    if "_row_id" in clean_df.columns:
+        clean_df = clean_df.set_index("_row_id", drop=False)
     value = roles.get("value")
     group = roles.get("group")
     status = "ok"
@@ -255,15 +337,20 @@ def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_sum
         return {"status": "partial", "reason": "未找到可分析的数值列", "uncertainty": [{"item": "value", "reason": "列缺失", "action": "descriptive_only"}]}
     overall = describe(clean_df[value])
     intent = intent or {}
+    acfg = cfg.get("analysis") or {}
+    alpha = float(acfg.get("alpha", 0.05))
     numeric_cols = [str(c) for c in clean_df.columns
                     if not str(c).startswith("_") and
                     pd.to_numeric(clean_df[c], errors="coerce").notna().sum() > 0]
+    # 主相关对与全相关矩阵同源：只在原始数值列上计算一次，并统一做 BH 校正。
+    corr_result = correlation_pairs(clean_df, numeric_cols, alpha=alpha, return_meta=True)
+    corr_top, corr_meta = corr_result
     result = {"status": status, "value": str(value), "group": str(group) if group else None,
               "role_reason": roles.get("reason", ""), "overall": overall,
               "task_intent": intent.get("intents", {}),
               "task_source": intent.get("source", ""),
               "descriptive_all": describe_all(clean_df, exclude={str(value)} if value else set()),
-              "correlation_pairs": correlation_pairs(clean_df, numeric_cols),
+              "correlation_pairs": corr_top, "correlation_fdr": corr_meta,
               "source": {"path": clean_summary["table_path"], "locator": "clean_table.csv#_row_id"}}
     if group and str(group) in clean_df.columns:
         result["comparison"] = compare_groups(clean_df, str(group), str(value), cfg)
@@ -273,6 +360,11 @@ def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_sum
         status = "partial"
         uncertainty.append({"item": "stat_test", "reason": result["comparison"].get("reason", "降级"),
                             "action": "descriptive_only"})
+    post = result["comparison"].get("posthoc") or {}
+    if post.get("status") == "partial":
+        status = "partial"
+        uncertainty.append({"item": "posthoc", "reason": post.get("reason", "个别成对比较不可定义"),
+                            "action": "reported_partial"})
     if intent.get("intents", {}).get("regress"):
         preds = [c for c in numeric_cols if c != str(value)]
         reg = regression(clean_df, str(value), preds)
@@ -294,6 +386,9 @@ def analyze(clean_df: pd.DataFrame, roles: dict, cfg: dict, work: str, clean_sum
         f"{result['comparison'].get('method', '描述统计')} p={format_p(result['comparison'].get('p_value'))}，"
         f"效应量 {format_p((result['comparison'].get('effect_size') or {}).get('value'))}；"
         f"最强相关对 {top_corr.get('a', '-')}—{top_corr.get('b', '-')} r={format_p(top_corr.get('r'))}。"
+        + (f"事后成对比较 {post.get('n_tests')} 对，Holm 校正后显著 {post.get('n_significant_holm')} 对。"
+           if post.get("tests") else "")
+        + f"相关检验 {corr_meta.get('family_n')} 对，BH FDR 校正后显著 {corr_meta.get('n_significant_bh_fdr')} 对。"
     )
     result["uncertainty"] = uncertainty
     result["status"] = status
