@@ -1,5 +1,5 @@
 {
-  "version": "4.0",
+  "version": "5.0",
   "description": "Q10 学术 PPT 模板与格式适配规则表（可由 view 端或 Agent 覆写；run_pipeline 读取 constraints 的同名字段优先）",
   "typography": {
     "min_body_pt": 16,
@@ -105,21 +105,36 @@
   "render_policy": {
     "backend_order": [
       "soffice/libreoffice",
-      "powerpoint COM (Windows)"
+      "powerpoint COM (Windows)",
+      "stdlib-layout-preview (同源轻量兜底，非原生渲染)"
     ],
-    "preview_dpi": 60,
+    "preview_dpi": 90,
     "pdf_must_match_slide_count": true,
-    "forbid_fake_preview": true
+    "forbid_fake_preview": true,
+    "fallback_honesty": "stdlib-layout-preview 必须写 native_render=false、tool_missing=true、status=partial"
+  },
+  "authoring_policy": {
+    "phase_order": ["prepare", "agent_authoring", "validate", "finish", "visual_review"],
+    "input": "work/authored_deck.json",
+    "max_title_visible_chars": 36,
+    "max_bullet_visible_chars": 48,
+    "bullets_per_slide": [1, 4],
+    "max_slides_from_constraints": true,
+    "numbers_must_hit_paper": true,
+    "figure_ref_must_match_locator": true,
+    "notes_jaccard_max": 0.62,
+    "block_on_hard_error": true
   },
   "error_policy": {
     "missing_figures": "缺图/位图不可读时不补造图片，保留文字要点并在 uncertainty 记录",
     "missing_placeholder": "模板缺版式/占位符时按 fallback_order 降级，结果记入 template_audit",
     "overflow_or_slide_limit": "文本溢出或页数超限时压缩要点/拆分页面，不把字号压到低于 min_body_pt",
     "font_missing": "字体缺失时回退到模板主题字体 Calibri/Microsoft YaHei 并写入 render_log",
-    "export_failed": "导出失败时保留可编辑 pptx，render_log.tool_missing=true，不伪造预览"
+    "export_failed": "原生导出失败时保留可编辑 pptx 并启用同源轻量 PDF/PNG，如实标注 native_render=false、tool_missing=true、status=partial",
+    "authoring_hard_error": "作者稿任一硬错误未清零点拒绝 finish，不生成正式 deck"
   },
   "language_policy": {
-    "trigger": "constraints.language starts with en -> English titles/labels/notes; else zh-CN",
+    "trigger": "case.constraints.language 显式优先；否则按模板页脚/版式名主语言，再退回论文主体语言（不机械按 language=en 切换）",
     "body_evidence": "always verbatim from paper"
   }
 }
