@@ -1,42 +1,36 @@
-# Q9｜学术 PPT 生成与编辑 v3：先理解证据，再成为作者
+# Q9｜学术 PPT 生成与编辑 v4：从“放文字的学术页面”到“主编设计的证据叙事”
 
-## 好任务：论文不是素材桶，学术汇报需要一条可追溯的论证
+## 好任务
 
-科研人员需要把一篇论文变成一版能讲、能改、能复核的学术演示稿。难点不是把句子放进文本框，而是判断每页承担什么论证角色、哪些结果值得单独成页、哪些原图不能重绘、图表编号和关键数字怎样不被改错，以及修改后如何说清 before/after 并回退。
+科研人员需要的不是一份能打开的幻灯片，而是一场能讲清楚、经得起追问、可继续编辑的学术汇报：每页只承担一个论证职责，标题直接说出该页的主张，关键读数有图示和证据定位，结构、性能、机制与边界形成一条因果链，而不是把论文句子缩短后逐条贴到模板上。
 
-Q9 的固定案例同时约束论文、模板、受众、时长、页数与输出契约。作品不能只对示例论文有效，也不能用预制答案代替运行时生成；它必须由加载 Skill 的 Agent 实际完成从输入到结果的流程。
+## 好作品：v4 把编辑判断变成模型可填写、程序可验证的故事结构
 
-## 好作品：v3 是一条“规则脚本负责证据与约束，模型负责讲述”的工作流
+**入口。** 根目录 `SKILL.md`、`scripts/`、`assets/`、`references/` 是纯文本 Skill；脚本只依赖 Python 标准库与 `python-pptx`，真实导出依赖运行时 PowerPoint 或 LibreOffice。提交不含预制的 pptx、pdf、png、论文页缓存或固定案例的成稿答案。
 
-**入口。** `SKILL.md` + `scripts/` + `assets/` + `references/` 构成纯文本 Skill。脚本只依赖 Python 与仓库自带模块；论文抽取优先使用本机 `pdftotext`/PyMuPDF，模板继承与渲染按运行时能力探测。没有 PowerPoint/LibreOffice 时不会假装成功，而是记录降级并标 partial。不得提交预制 pptx/pdf/png 或固定案例答案。
+**唯一主路径。** `python scripts/run_pipeline.py --case <case.json> --work <work> --outdir <out> --phase auto`。`auto` 有新输入就准备；没有经核验的故事停在作者门，不做自动摘要兜底。`finish` 只对合法的 `story.json` 编译，任何质量或渲染门失败都保留已写证据并以非零退出，不拿旧稿冒充新结果。
 
-**主路径。**
+1. **证据归运行时所有。** `prepare` 用 `inspect_inputs.py` / `analyze_paper.py` / `extract_figures.py` 从真实论文提取页面文字、数值、题注、原图；生成 `authoring_brief.json/md` 和 `evidence_bank.json`。它不替模型写故事。
+2. **编辑决策由执行 Agent 主笔。** Agent 读证据 brief 与 `references/story_schema.md`，写 `story.json`。开头用一个主张定调；问题页用三卡推矛盾；研究设计用原生四步流程；方法对照用四样本卡；结构/光学/性能/机理/稳定性各自采用不同的信息结构，而不是套同一个 bullet 模板。性能页把主读数、倍数、单原子/氧空位三个贡献拆开；机理页区分吸附、中间体、加氢能垒与脱附；限制页明说外推边界。
+3. **模板只是原材料，新版式由原生对象构建。** `build_editorial.py` 按 `kind` 编译为可编辑的文本框、圆角卡片、流程箭头、条形指标、原生柱图/折线图（可提取工作簿数据），只把必须保真的论文图嵌入并注明 Fig.；不声称原图重绘，也不把示意动画推成实验数据。`build_report.json` 记录每个形状、字号和图表系列，透明可查。
+4. **验证的是真实产物。** `check_editorial.py` 检测故事→导出稿一致性、版式/几何/页边界、字号下限、原生图表数据、原图字节、全套讲稿。`render_preview.py` 真调 PowerPoint 导出 11 张 PNG；作者必须实际查看这些 PNG，修正拥挤、错位、断行与孤字后再定版。审计的 PNG 视觉披露是“实际已目检”的记录，不是机器自动理解画面。
+5. **合同交付。** `finalize_editorial.py` 动态对齐 case 的 `output_contract`，写出 `result.json`（状态、摘要、产物、证据、讲稿、局限）、`slide_gold.json`、`evidence_map.json`、`slide_plan.json`、`chart_policy.json`、`speaker_notes.md`、逐页预览、`usage_notes.md`。版本/失败日志留在 work，不塞进最终交付。
 
-1. **读契约、读论文**：`inspect_inputs.py` 读取 `case.json` 的 `output_contract`、约束和真实输入；`analyze_paper.py` 与 `extract_figures.py` 抽取逐页原文、数值事实、图表题注与真实图号，生成证据库。
-2. **让执行 Agent 主笔**：`run_pipeline.py --phase prepare` 产出 `authoring_brief.md/json`，其中包含证据句库、角色候选、图注与高优先级数字。没有模型撰写的 `authored_deck.json` 时停在作者门，不静默退回自动摘句。作者须写出连贯标题、1–4 条要点、页级证据定位、逐字原文 `source_quotes`、口头讲稿和可见图注。
-3. **先校验再做成稿**：`content_studio.py validate` 检查角色、条数/篇幅、占位符、原文逐字溯源、数字可核对、图号真实、示意图声明、笔记复述等；不合规的稿不进入构建。通过后由 `assemble` 生成真正可编辑的 v1，再由 `edit_deck.py` 记录逐页 diff、构造带快照/原因/回退的 v2。
-4. **构建、真实渲染、再目检**：`build_deck.py` 继承模板版式与占位符，真实嵌入论文图片并写可见图注和备注。`render_preview.py` 的 PowerPoint/LibreOffice 后端实际导出 PDF/PNG；作者再打开图片收敛标题孤行、公式断行和过密要点。`check_deck.py` 对最终 pptx/spec 做 26 项检查，覆盖数字/图号证据链、模板、字号、溢出、备注、版本记录与编辑不变量。
-5. **结构化交付与迭代**：`finalize_result.py` 动态对齐契约字段，写 `result.json`、`slide_gold.json`、`chart_policy.json`、逐页预览、版本与运行日志。后续换受众、换语言、压缩、插图或改写，经 `edit_deck.py` 的 `rewrite/compress/set_caption/...` 计划或 `--rollback` 回退，不直接手改成稿而丢失版本证据。
+**本轮更新（相对 v3）。** v3 已有证据 brief、作者门和版本化编辑，但成稿仍主要是单栏文字+贴图，字号大、样式同质，换论文时容易回到“摘要换皮”。v4 保留证据提取、数值校验与诚实边界，重建原生编辑编译器：11 页对应 10 种不同叙事版式，固定字号层级保证可读且不再 16pt 文字只占三行；代码库从旧 20+ fallback 脚本收敛为 12 个有职责的模块，旧文档、示例 JSON、无用配置一并移除；主路径不再自动拼句，质量门直接针对最终 pptx。
 
-**适用与边界。** 适用于含论文 PDF/TeX/文本的学术汇报生成，以及已有 `starting_deck` 的版本化编辑。不是论文综述、科研绘图算法、纯文字润色或 PPT 软件本身。缺图、扫描件无法抽字、模板缺失、渲染器缺失或契约不支持时，应保留可核验降级并在 `uncertainty` 说明。官方运行环境将 Skill 安装到 `/skills/weekly-skill`，在 `/input` 读案例、`/app/work` 中间产物、`/app/output` 结果；安装/调用、边界、失败处置和最小示例见 `SKILL.md` 与 `references/usage.md`。
+## 好效果：可复查的本地实测，不冒充官方分数
 
-**本轮相对 v2 的关键改动。** v2 证明了流程能在本地过检查，却仍由自动摘句/模板句主导页面文案，v3 不再把“结构通过”当成“内容会讲”。新增证据 brief、模型主写稿、作者校验门；同时把观察真实渲染后的文字修订做成有原因、有 before/after、有快照的版本化编辑，而不是绕过检查手修成稿。对 v3 本地稿做了多轮真实 PNG 目检：标题缩至单行、要点去断尾/删虚词、图注缩至一行、密度较高的结构/光学/机理页重新分句但保留关键数字、图表引用及其定位。
+- **已发生**：提交本轮的 v3 平台记录为 **69.6667**（attempt 178512，2026-12-23）。v4 在本地全新案例上生成的成稿为 11 页、11 页逐页讲稿；实调 PowerPoint COM 导出 11 页 PDF/PNG；`check_editorial` **25/25 通过**；结构交付成功，contract 字段无缺失。最终本地稿保存在工作区运行输出，作为实测证据，不提交到 Skill 仓库。
+- **实际案例的编辑质量**：以固定 Q9 论文为例，最终 v4 将原来的模板式三/四条要点改写成：封面钩子；三瓶颈问题卡；四步合成流程；四组对照与三类证据仪表；结构四指标+原始 EXAFS/XPS 图；光学四个变化量+原始图；原生重绘的产率/选择性图与 4.2× 对照；吸附→中间体→能垒→脱附的机理链；20 h 稳定性轨迹+同位素证据；四类应用边界。数字 18.6、78.5%、92%、0.62 eV 等有事实库与讲稿溯源；原生图数据可从 pptx 工作簿抽查。以上是编辑与工程实测，不是平台审美/使用效果打分。
+- **复用与负向检查**：新临时目录/新案例从 `prepare` 重建出简报和成稿，不借用主运行的故事或图片；缺 `--case` 返回非零；把 story 的问题卡删空会被 schema 门拒绝（exit 2）；人为删去含讲稿会触发审计 critical 失败（exit 4）。没有重新测 v1/v2 旧格式的演示或宣称跨模板/跨语言实验室全验证。
+- **未证明**：尚无 v4 官方分数；不保证超过基线的多少分，也不把“更高级的设计”说成平台一定给分。已知边界是原生重绘仅适合有明确数值的简单柱图/折线/条形；复杂谱图、显微图保留原图；图质量受输入清晰度限制；PowerPoint COM 需要本机安装，Linux/无渲染器环境只能输出 partial 而非伪装成功。
 
-## 好效果：平台暴露了质量上限；本轮先解决主因，结果待平台复评
-
-- **已发生的事实**：v1 平台 69.33，v2 最终约 69.0，平台基础对照约 69.0；同期平台公开最高约 83，中位约 75.3（v1 阶段记录）。也就是说 v2 的通用化/鲁棒性修复没有带来平台分跃升，不能把本地满分当作平台效果。约束和稳定性是本轮要守住的底线，主要增量转向学术讲解质量和真实排版。
-- **本地可复跑验证**：v3 示例（固定论文、20 分钟中文汇报）最终 `deck.pptx` 11 页、11 页备注；PowerPoint COM 真实导出 11 页 PNG；`check_deck` 26/26；`finalize_result` 成功、契约字段全部就绪。`evaluators/run_eval.py` 本地报告为实际效果 40/40、使用增益 25/25、创新 15/15、可靠 10/10、生态 10/10，总计 100/105（不含 GitHub 5 分）；这是本地结构/证据/完整性评测，不是官方预测。
-- **回归与复用**：对旧 `starting_deck` 路径做了独立运行（10 页、真实渲染、26/26、success）；对英文 `--legacy-auto` 兼容路径做了独立运行（10 页、真实渲染、26/26、success）；fresh 中文路径验证了“无 authored 即停、无伪成交付”。按效率授权没有重复跑所有历史压力用例；上游处理仍保留缺图/缺模板/无渲染器的诚实降级，但不把它们包装成 v3 已验证的新增平台表现。
-- **能与不能下的结论**：当前有证据表明交付物完整、真实可打开可编辑、数字/引用可追溯，且 v3 的工作流确实把文案主笔交还给 Agent；没有 v3 官方分数，不能声称分数增加。公开 GitHub 提交、平台复评和任何后续方向由用户根据出分决定；本包不预填、不伪造平台分数，不附二进制示例答案。
-
-## 复跑入口（示例是接口说明，不是官方结果）
+## 复跑与结构
 
 ```bash
-# 在装好本 Skill 的 Agent 环境中，以实际输入/输出目录替换
-python scripts/run_pipeline.py --case /input/case.json --work /app/work --outdir /app/output --phase prepare
-# 作者读 /app/work/authoring_brief.md 与 .json，写 /app/work/authored_deck.json 后：
-python scripts/content_studio.py validate --work /app/work
-python scripts/run_pipeline.py --case /input/case.json --work /app/work --outdir /app/output --phase finish
+python scripts/run_pipeline.py --case /input/case.json --work /app/work --outdir /app/output --phase auto
+# 无 story：读 work/authoring_brief.md 与 references/story_schema.md，写 work/story.json 后：
+python scripts/run_pipeline.py --phase finish --work /app/work --outdir /app/output
 ```
 
-有既有 deck 时使用 `--starting-deck` 走导入/版本化编辑；无模型时仅兼容 `--legacy-auto`，不应把它当作 v3 质量主路径。完整方法与失败处理见 `references/usage.md`、`references/authoring_quality.md`、`references/edit_ops.md`。
+源码注释、`references/story_schema.md` 与 `references/quality_and_troubleshooting.md` 说明每个 kind 所需字段、数据口径、模板/渲染探测和校验。`assets/deck_config.json` 只放显式设计令牌/阈值，`slide_roles.json` 是角色元数据；两者都不含案例故事或结果。最终价值由真实运行时 Agent 能否在该架构下继续写出好叙事和适应新论文来检验。
