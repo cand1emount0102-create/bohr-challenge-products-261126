@@ -16,12 +16,15 @@
     "structure": {"background": "#ffffff", "ink": "#1f2933", "frame": "#6b7280"}
   },
   "style_rules": [
-    {"id": "S1", "rule": "同一对象跨图同一形态与同一令牌色"},
+    {"id": "S1", "rule": "同一对象跨图使用 asset_library 中同一素材形状与同一令牌色"},
     {"id": "S2", "rule": "字体只用 tokens.font.family，字号两档"},
     {"id": "S3", "rule": "线宽两档"},
-    {"id": "S4", "rule": "结构色不参与语义配色"}
+    {"id": "S4", "rule": "结构色不参与语义配色"},
+    {"id": "S5", "rule": "对象→素材→图元 locator 逐条登记；无矢量素材时只按令牌统一样式并写 uncertainty"}
   ],
-  "apply_to_new_figure": "读取本配置版本与 tokens；不得新建色板",
+  "asset_library_ref": "work/asset_library.json",
+  "asset_library_summary": {"count": 3, "asset_ids": ["alpha_triangle", "beta_diamond", "gamma_star"]},
+  "apply_to_new_figure": "读取本配置版本、tokens 与 asset_library；不得新建色板",
   "source": {"assets": "<case 给的素材路径>", "discovery": {}},
   "changes": [],
   "uncertainty": []
@@ -33,20 +36,48 @@
 - `config_version`：新增/替换图稿时复用同一版本；规则变更必须递增。
 - `tokens.palette`：案例真值或 task.md 明示值；`tokens.color` 与它同源，供不同命名读取。
 - `tokens.structure`：背景/墨色/框线，属于排版结构色，**不算**科学语义配色。
-- `style_rules`：可被人和脚本共同引用的规则 ID；`build_series.py` 按 S1–S4 实现。
-- `uncertainty`：色板不足、字体未指定、素材冲突等，必须写明，不允许静默补齐后当作真值。
+- `style_rules`：可被人和脚本共同引用的规则 ID；`build_series.py` 与 `object_placer.py` 按 S1–S5 实现。
+- `asset_library_ref`：指向 `work/asset_library.json`；运行时另以文本 JSON 复制到 `/app/output/assets/asset_library.json`（不复制素材 SVG/PNG 到 output，避免被误认作图稿）。
+- `uncertainty`：色板不足、字体未指定、素材冲突、对象无矢量素材等，必须写明，不允许静默补齐后当作真值。
+
+### `asset_library.json`（真实资产库）
+
+```json
+{
+  "library_version": "1.0",
+  "sources": [{"raw": "<case 给的素材路径>", "resolved": "/input/assets.json"}],
+  "palette": {"teal": "#1b7f79", "plum": "#8e3b46"},
+  "font": "Garamond",
+  "assets": {
+    "alpha_triangle": {
+      "asset_id": "alpha_triangle",
+      "asset_path": "<素材路径或内联条目>",
+      "kind": "vector",
+      "shape_family": "triangle",
+      "vector_spec": {"tag": "polygon", "shape_family": "triangle", "viewBox": [0, 0, 100, 100]},
+      "color_token": "#1b7f79",
+      "matched_objects": ["alpha_node"]
+    }
+  },
+  "discovery_notes": []
+}
+```
+
+`asset_id` 必须是素材条目的真实 ID/键名或文件名；`kind` 为 `vector` / `raster` / `token_only`；没有矢量素材时不得伪造 `asset_01`。
 
 ### `object_style`（对象级样式表）
 
 ```json
 {
-  "cell": {
-    "token": "#3366cc",
-    "token_name": "primary",
-    "shape_rule": "沿用输入图稿中该对象的形状；不为统一而改形",
+  "alpha_node": {
+    "asset_id": "alpha_triangle",
+    "shape_family": "triangle",
+    "token": "#1b7f79",
+    "token_name": "teal",
+    "shape_rule": "asset:alpha_triangle shape_family=triangle",
     "font_role": "title",
     "stroke_role": "stroke.width",
-    "locator_rule": "<figure>#object:cell"
+    "locator_rule": "<figure>#shape:polygon[0]"
   }
 }
 ```
@@ -71,11 +102,13 @@
   "asset_mapping": {
     "cell": {
       "object": "cell",
-      "asset_id": "asset_01",
-      "asset_path": "<素材路径>",
+      "asset_id": "cell_glyph",
+      "asset_path": "<真实素材路径>",
+      "shape_family": "circle",
       "target_figures": ["figures/fig1.svg", "figures/fig2.svg"],
-      "render_rule": "style_rules:S1-S4; token=primary; 形状=圆形",
-      "locator": "series_fig1.svg#text:cell",
+      "render_rule": "style_rules:S1-S5; asset=cell_glyph; shape=circle; token=#3366cc",
+      "locator": "series_fig1.svg#shape:circle[0]",
+      "locators": {"series_fig1.svg": "shape:circle[0]", "series_fig2.svg": "shape:rect[0]"},
       "status": "reviewed"
     }
   },
@@ -89,7 +122,7 @@
 字段约定：
 
 - `asset_mapping` 以对象名为键，一个对象一条记录；`object` 字段与键一致，且必须与 case 的 `objects` 逐字一致（大小写也要一致）。
-- `locator` 格式：`<图稿>#text:<标签>` 或 `<图稿>#shape:<序号>`；必须能指到具体位置。
+- `locator` 格式：`<图稿>#text:<标签>` 或 `<图稿>#shape:<tag>[i]`；`locators` 可按图覆盖不同位置/形状；语义对象名无法可靠定位时留 `<图稿>#object:<obj>` 并记 `unlocated`，由 Agent 按 `task.md` 核对，不猜位置。
 - `status`：`scaffold_needs_review` 表示脚本骨架未经核对；交付前必须为 `reviewed`。
 - `unused_assets`：素材多于对象时解释未用原因，不能默默丢弃。
 
@@ -102,6 +135,8 @@
   "figures": ["figures/fig1.svg", "figures/fig2.svg"],
   "asset_mapping": "<asset_mapping.json 的对象本体>",
   "style_config": "<style_config.json 的对象本体>",
+  "asset_library": "<asset_library.json 的对象本体>",
+  "asset_placement": {"total": 12, "vector_placed": 9, "report_path": "audit/placement_report.json"},
   "preserved_content": ["逐条保留项，带 locator"],
   "generation_record": {"image_model": "not_called", "reason": "本地无生图通道"},
   "sources": [{"locator": "case.json#objects", "used_for": "对象清单"}],
