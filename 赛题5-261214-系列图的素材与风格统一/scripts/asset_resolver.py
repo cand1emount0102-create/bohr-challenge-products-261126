@@ -45,12 +45,29 @@ def _norm(s) -> str:
 
 
 def _resolve(raw, case_path: str | None) -> str | None:
+    """与 svg_utils._resolve 一致的多级根解析，兼容 cwd=/app/work 与 /input 挂载。"""
     if not isinstance(raw, str) or not raw.strip():
         return None
     case_dir = os.path.dirname(os.path.abspath(case_path)) if case_path else os.getcwd()
-    cands = [raw, os.path.join(case_dir, raw),
-             os.path.join(os.path.dirname(case_dir), raw), os.path.join(os.getcwd(), raw),
-             os.path.join("/input", os.path.basename(raw))]
+    cands = [raw]
+    base = case_dir
+    for _ in range(5):
+        cands.append(os.path.join(base, raw))
+        parent = os.path.dirname(base)
+        if parent == base:
+            break
+        base = parent
+    base = os.getcwd()
+    for _ in range(3):
+        cands.append(os.path.join(base, raw))
+        parent = os.path.dirname(base)
+        if parent == base:
+            break
+        base = parent
+    env_root = os.environ.get("CASE_ROOT")
+    if env_root:
+        cands.append(os.path.join(env_root, raw))
+    cands += [os.path.join("/input", raw), os.path.join("/input", os.path.basename(raw))]
     for c in cands:
         if os.path.isfile(c):
             return os.path.abspath(c)
