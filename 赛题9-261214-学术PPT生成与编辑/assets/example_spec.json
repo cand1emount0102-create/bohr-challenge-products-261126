@@ -1,0 +1,64 @@
+{
+  "_comment": "最小示例 spec（示意，非真实案例结果，字段用于说明接口与流程）",
+  "meta": {
+    "case_id": "example-demo",
+    "language": "zh-CN",
+    "audience": "跨方向组会听众",
+    "duration_minutes": 10,
+    "slide_limit": 8,
+    "title": "Example Paper Title",
+    "template": "input/template.pptx"
+  },
+  "slides": [
+    {
+      "slide": 1,
+      "role": "title",
+      "layout": "Title Slide",
+      "title": "Example Paper Title",
+      "subtitle": "Author A, Author B · Affiliated University · 10 分钟学术汇报",
+      "bullets": [],
+      "notes": "开场先说明今天只讲一条主线：问题、做法、关键证据与边界；提醒跨方向听众术语会随页解释。",
+      "claim": "示例论文研究示例问题并给出示例策略",
+      "evidence": "Title, Abstract, p.1"
+    },
+    {
+      "slide": 2,
+      "role": "results_performance",
+      "layout": "Title and Content",
+      "title": "Fig. 1｜示例主指标提升",
+      "bullets": [
+        "示例主指标达到 12.3（单位按论文原文），较对照提升 2.0 倍",
+        "对照组为 6.1（单位按论文原文）；条件与误差口径同论文 Table 1"
+      ],
+      "notes": "这是核心结果页：先报主指标，再给对照。提醒听众注意比较口径；如果被追问误差来源，指向补充材料而不是页面。",
+      "claim": "示例体系的主指标达到 12.3，较对照提升 2.0 倍",
+      "evidence": "Fig. 1, Table 1, Section 3.1, p.2"
+    },
+    {
+      "slide": 3,
+      "role": "limitations",
+      "layout": "Title and Content",
+      "title": "局限与不确定性",
+      "bullets": [
+        "只在实验室小试规模验证，放大效应未知",
+        "长期稳定性仅评估 20 h，更长周期未测"
+      ],
+      "notes": "主动讲边界比等被问更稳：先说适用范围，再区分哪些是已证实、哪些仍未回答，这样听众更信前面的结论。",
+      "claim": "结论受规模与评估时长限制",
+      "evidence": "Section 4 Limitations, p.3"
+    },
+    {
+      "slide": 4,
+      "role": "conclusion",
+      "layout": "Title and Content",
+      "title": "结论与展望",
+      "bullets": [
+        "示例体系把主指标提高到 12.3，机制上归因于示例界面作用",
+        "后续方向：放大验证与长期稳定性评估"
+      ],
+      "notes": "用两句话收束：指标结果与机制原因；再给未来方向。最后回到开场问题并留出提问时间。",
+      "claim": "性能—机制闭环，并指出放大与稳定性方向",
+      "evidence": "Section 5 Conclusion, p.3"
+    }
+  ]
+}

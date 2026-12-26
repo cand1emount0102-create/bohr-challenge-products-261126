@@ -1,0 +1,16 @@
+{
+  "comment": "Q9 v5 编辑策略：执行 Agent 先据证据 brief 主笔 authored_deck.json；结构类自动编辑与真实渲染后的文案/图注修订写入 work/edit_plan.json。每条改动必须自己写 reason 并落盘 version_history/edit_log。",
+  "ops": {
+    "merge_figure": "把 from_role 页的图片并入 to_role 页（用于把独立示意图页并入方法页），保留示意图限定词与图源绑定",
+    "drop_slide": "删除冗余页（如数据备查页），删前把本页独有数值补进目标页，避免关键数值丢失",
+    "compress": "把某页要点压到 max_bullets 条；合并时保留被合并句中的全部数值与单位",
+    "rewrite": "按受众/时长/语言改写某页标题、主张、要点与讲稿；不得改动数字、单位、图表编号与证据定位",
+    "replace_bullets": "替换某页要点（保持数字与定位不变）",
+    "set_title": "改标题（不改图表引用与定位）",
+    "set_caption": "改指定图的可见图注；保留原图号/关键条件与数值不变量，用于依据真实渲染消除图注孤行",
+    "add_figure": "给某页绑定并嵌入论文原图（ref/path/caption/type）"
+  },
+  "auto_sequence": ["merge_schematic_into_methods", "fold_data_summary", "compress_methods"],
+  "rollback": "每个版本快照保留在 work/versions/vN/deck_spec.json；执行 --rollback v1 可恢复并记录回退原因",
+  "reasons_required": true
+}

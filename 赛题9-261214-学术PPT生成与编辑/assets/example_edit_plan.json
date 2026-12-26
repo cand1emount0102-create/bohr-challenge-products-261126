@@ -1,0 +1,24 @@
+{
+  "comment": "示例编辑计划（示意，非真实案例结果）：复制为 work/edit_plan.json 后按评语改字段；每条 op 必带 reason。",
+  "ops": [
+    {"op": "set_title", "role": "background", "title": "研究背景：三个瓶颈指向同一个问题",
+     "reason": "标题写主张不写栏目名，让听众一眼抓重点"},
+    {"op": "rewrite", "role": "background",
+     "notes": "先讲三个瓶颈，再把研究问题抛出来；下一页用方法链回答怎么验证。",
+     "reason": "按组会节奏补过渡句，避免照读页面"},
+    {"op": "rewrite", "slide": 5,
+     "title": "性能：Cu 单原子把选择性从 CO 拉到 CH4",
+     "claim": "Cu1/OV-TiO2 的 CH4 产率 18.6 µmol g−1 h−1、选择性 78.5%，是 TiO2 的 4.2 倍",
+     "reason": "换受众：跨方向听众先听结论再听对照；数字与单位照抄原文不改"},
+    {"op": "merge_figure", "from_role": "schematic", "to_role": "methods",
+     "reason": "示意图并在方法页，少一页且先交代设计思路（保留 Fig. N 绑定与示意限定词）"},
+    {"op": "drop_slide", "role": "data_summary", "fold_to": "conclusion",
+     "reason": "备查页拖慢节奏；独有数值以原句并入结论页，关键数值不丢"},
+    {"op": "compress", "role": "methods", "max_bullets": 4,
+     "reason": "方法页压到 4 条，合并句保留原数值与单位"},
+    {"op": "add_figure", "role": "results_performance",
+     "figure": {"ref": "Fig. 4", "path": "work/figures/fig04_data.png",
+                "caption": "Photocatalytic performance and selectivity.", "type": "data"},
+     "reason": "结果页补论文原图作为直接视觉证据（非占位图）"}
+  ]
+}
