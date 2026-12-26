@@ -2,7 +2,7 @@
 """内置默认模板合成器：输入没有 template.pptx 时，生成一个最小可用的 16:9 模板包。
 
 仅含两个版式：`Title Slide`（ctrTitle + subTitle）与 `Title and Content`（title + body），
-主题字体/配色/页面尺寸为通用默认值；纯标准库 zipfile 生成，供 inspect_inputs 的缺模板兜底使用。
+主题字体/配色/页面尺寸为通用默认值；纯标准库 zipfile 生成，供 build_deck / inspect_inputs 兜底使用。
 """
 from __future__ import annotations
 
@@ -185,7 +185,7 @@ def _slide1_xml():
 
 
 def build_default_template(path):
-    """写出最小默认模板 pptx（16:9，含 1 张空白样例页，仅作为输入探测兜底）。"""
+    """写出最小默认模板 pptx（16:9，含 1 张空白样例页，供 build_deck 清除后重建）。"""
     path = os.path.abspath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     parts = {
