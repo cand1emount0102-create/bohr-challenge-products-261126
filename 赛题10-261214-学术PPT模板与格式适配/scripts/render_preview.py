@@ -107,7 +107,7 @@ def _try_pdftoppm(pdf: str, out_dir: str, tried: list):
     out_dir = os.path.abspath(out_dir)
     prefix = os.path.join(out_dir, "_pg")
     try:
-        subprocess.run([exe, "-png", "-r", "60", pdf, prefix], capture_output=True, timeout=120)
+        subprocess.run([exe, "-png", "-r", "90", pdf, prefix], capture_output=True, timeout=120)
     except Exception as e:  # noqa: BLE001
         tried.append(f"pdftoppm failed: {e}")
         return []
@@ -143,19 +143,21 @@ def _detect_fonts():
     return {"requested": req, "found": found}
 
 
-def render(deck: str, out_dir: str, work_dir: str, force_backend: str = "auto") -> dict:
+def render(deck: str, out_dir: str, work_dir: str, force_backend: str = "auto",
+           outline: dict | None = None, template: str = "", figures_dir: str = "") -> dict:
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(work_dir, exist_ok=True)
     tried = []
-    pdf, backend = None, ""
+    pdf, backend, native = None, "", False
     if force_backend in ("auto", "soffice"):
         pdf, backend = _try_soffice(deck, out_dir, tried)
     if not pdf and force_backend in ("auto", "com"):
         if os.name == "nt" and (shutil.which("powershell") or shutil.which("powershell.exe")):
             pdf, backend = _try_powerpoint_com(deck, out_dir, tried)
-    log = {"backend": backend or "none", "tool_missing": not bool(pdf), "tried": tried,
-           "output_files": [], "pages": 0, "fonts": _detect_fonts(),
-           "timestamp": _now(), "version": "1.0", "source_deck": os.path.basename(deck),
+    native = bool(pdf)
+    log = {"backend": backend or "none", "tool_missing": not native, "native_render": native,
+           "tried": tried, "output_files": [], "pages": 0, "fonts": _detect_fonts(),
+           "timestamp": _now(), "version": "2.0", "source_deck": os.path.basename(deck),
            "deck_sha256_16": _sha256(deck)}
     if pdf:
         want = os.path.join(out_dir, "preview.pdf")
@@ -168,6 +170,22 @@ def render(deck: str, out_dir: str, work_dir: str, force_backend: str = "auto") 
         pngs = _try_pdftoppm(want, out_dir, tried) if force_backend in ("auto", "soffice", "com") else []
         log["output_files"].extend(pngs)
         log["png_pages"] = len(pngs)
+    # 同源轻量兜底：原生渲染不可用，或只出了 PDF 没有 PNG
+    if outline and template and (not native or not log.get("png_pages")):
+        import stdlib_preview as sp  # 懒加载，避免影响纯标准库环境
+        tf = pl.inspect_template_file(template)
+        res = sp.render(outline, tf, figures_dir, out_dir, write_pdf_file=not native)
+        if not native:
+            log["backend"] = res["backend"]
+            log["output_files"] = ([res["pdf"]] if res["pdf"] else []) + res["pngs"]
+            log["pages"] = res["pages"]
+            log["png_pages"] = len(res["pngs"])
+            log["fallback_note"] = "同源版式与素材的轻量 PDF/PNG，非 PowerPoint/LibreOffice 原生渲染"
+        elif not log.get("png_pages"):
+            log["output_files"].extend(res["pngs"])
+            log["png_pages"] = len(res["pngs"])
+            log["png_backend"] = res["backend"]
+            log["fallback_note"] = "原生 PDF 由 LibreOffice/PowerPoint 生成；PNG 为同源轻量布局渲染"
     json.dump(log, open(os.path.join(work_dir, "render_log.json"), "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
     return log
