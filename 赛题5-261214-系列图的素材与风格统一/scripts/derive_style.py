@@ -117,7 +117,8 @@ def build_style(case: dict, case_path: str | None, override: dict | None,
         token = ordered[i % len(ordered)] if ordered else None
         if asset and asset.get("color_token") and asset["color_token"].lower() in [c.lower() for c in ordered]:
             token = next(c for c in ordered if c.lower() == asset["color_token"].lower())
-        shape_rule = (f"asset:{asset['asset_id']} shape_family={asset['shape_family']}"
+        shape_rule = (f"沿用输入图稿中该对象的形状与语义；参考真实素材 {asset['asset_id']} "
+                      f"(shape_family={asset['shape_family']})，仅在显式启用精确资产落地时替换"
                       if asset and asset.get("shape_family") else
                       "沿用输入图稿中该对象的形状；无矢量素材，仅按令牌统一")
         obj_style[obj] = {
