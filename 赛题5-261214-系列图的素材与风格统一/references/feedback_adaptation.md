@@ -17,8 +17,7 @@
 
 ## 修订纪律
 
-1. 每次只改一个维度对应的文件，留 `changes` 记录；能复跑就用 `run_all.py` 重跑完整流水线，不只改文档。
-1. 先查 `audit/delivery_check.json` 与 `audit/task_analysis.json`：若任务是"理解偏差/证据不足"，先核对 `task_understanding`、`requirement_checklist` 与 `task.md` 明示要求，再用 `--override` 覆写，而不是改图稿。
+1. 每次只改一个维度对应的文件，留 `changes` 记录；能复跑就重跑完整流水线，不只改文档。
 2. 平台评语与本地判据冲突时：**以题面和评语为准**，本地检查器不修改（改检查器必须跑 `evaluators/selftest.py all`）。
 3. 不因为本地分数高就拒绝平台评语；本地分只防退步，不预测平台分。
 4. 修订后重新对照"上传 GitHub → 写 GITHUB_URL.txt → `--dry-run`"的提交顺序，不要先交后传。
