@@ -33,7 +33,7 @@
 - `config_version`：新增/替换图稿时复用同一版本；规则变更必须递增。
 - `tokens.palette`：案例真值或 task.md 明示值；`tokens.color` 与它同源，供不同命名读取。
 - `tokens.structure`：背景/墨色/框线，属于排版结构色，**不算**科学语义配色。
-- `style_rules`：可被人和脚本共同引用的规则 ID；`build_series.py` 按 S1–S4 实现。
+- `style_rules`：可被人和脚本共同引用的规则 ID；`build_series.py` 按 S1–S5 实现。
 - `uncertainty`：色板不足、字体未指定、素材冲突等，必须写明，不允许静默补齐后当作真值。
 
 ### 降级规则
@@ -41,7 +41,7 @@
 | 缺失项 | 降级 | 是否写 uncertainty |
 |-|-|-|
 | 色板为空 | 用 `#4c78a8/#f58518` 仅作结构占位 | 是 |
-| 色板少于对象数 | 按发现顺序轮换，并在 `render_rule` 写明形状差异 | 是 |
+| 色板少于对象数 | 同对象锚定同色；未锚定图元按原色哈希稳定映射，并在 `render_rule` 写明形状差异 | 是 |
 | 字体未指定 | `Arial` | 是 |
 | 线宽未指定 | `1.2 / 2.0` | 否（排版默认值，不影响科学内容） |
 
@@ -49,20 +49,28 @@
 
 ```json
 {
-  "mapping_version": "1.0",
+  "mapping_version": "2.0-anchored",
   "asset_mapping": {
     "cell": {
       "object": "cell",
-      "asset_id": "cell_glyph",
-      "asset_path": "<真实素材路径或内联条目>",
+      "asset_id": "<真实资产键，如 palette.primary 或素材条目 id；无独立素材时为 null>",
+      "asset_path": "<真实素材路径>",
+      "token": "primary",
+      "color": "#4c78a8",
       "target_figures": ["figures/fig1.svg", "figures/fig2.svg"],
-      "render_rule": "style_rules:S1-S4; asset=cell_glyph; token=primary; 形状=圆形",
-      "locator": "series_fig1.svg#text:cell",
+      "locators": {
+        "fig1.svg": ["#shape:circle:0"],
+        "fig2.svg": ["#shape:circle:0"]
+      },
+      "locator": "#shape:circle:0",
+      "anchor_status": "anchored",
+      "render_rule": "style_rules:S1-S5; token=primary; color=#4c78a8; asset=<真实资产ID>",
       "status": "reviewed"
     }
   },
   "objects": ["cell"],
   "assets": "<素材路径>",
+  "asset_library_sources": [{"raw": "<素材路径>", "resolved": "<绝对路径>"}],
   "unused_assets": [],
   "source": "/input/case.json"
 }
@@ -71,9 +79,13 @@
 字段约定：
 
 - `asset_mapping` 以对象名为键，一个对象一条记录；`object` 字段与键一致，且必须与 case 的 `objects` 逐字一致（大小写也要一致）。
-- `locator` 格式：`<图稿>#text:<标签>` 或 `<图稿>#shape:<序号>`；必须能指到具体位置。
+- `asset_id` 必须来自 `asset_library.json` 的真实资产键（或 `palette.<色板键>`），**不得造 `asset_01` 占位 ID**；无独立素材时写 `null` 并在 `render_rule` 说明只按令牌统一。
+- `color` 是该对象在所有图稿中统一使用的令牌色，由 `build_series.py` 按 `locators` 锚定写入；`token` 是其在 `style_config.tokens.palette` 中的键名。
+- `locators` 按图名分组，值为真实定位器 `#shape:<tag>:<idx>`（同 tag 出现序号，0 起）或 `#text:<exact>`（文本逐字）；`locator` 为首个定位器（兼容旧字段）。**禁止 `<图稿>#object:<对象名>` 形式的假定位器。**
+- `anchor_status`：`anchored` 表示至少一张图找到真实锚点；`unlocated` 表示无可靠锚点，Agent 按 `task.md` 核对补充，不得猜位置。
 - `status`：`scaffold_needs_review` 表示脚本骨架未经核对；交付前必须为 `reviewed`。
 - `unused_assets`：素材多于对象时解释未用原因，不能默默丢弃。
+- 运行时另产出 `audit/object_color_report.json`：逐对象逐图记录实际写入 SVG 的颜色，供 `style_guard.py` 核对「对象着色跨图一致」。
 
 ## 3. `values.json`（喂给 contract_adapter）
 
@@ -95,32 +107,3 @@
 
 `contract_adapter.py` 会动态补齐 `case_id` 与契约字段；`_contract_report.json` 中的
 `defaulted_by_type` 必须被真实值替换，`missing` 非空时 `status` 不得为 `success`。
-
-## 4. `task_analysis.json`（任务理解与分析证据）
-
-由 `scripts/analyze_task.py` 生成，同时写入 `work/` 与 `output/audit/`：
-
-```json
-{
-  "analyzer_version": "1.0",
-  "case_id": "<case.json 的 case_id>",
-  "inputs": {"case_json": "...", "task_md": {"found": true, "requirements": []}, "resources_yaml": {"found": true}},
-  "task_understanding": {"goal": "...", "objects": [], "must_preserve": [], "expected_figures": 2,
-                         "figure_files": [], "asset_files": [], "output_contract": {"source": "...", "fields": {}},
-                         "unknowns": []},
-  "figure_analysis": [{"figure": "...", "valid": true, "texts": [], "colors": [], "fonts": [], "orientation": "landscape"}],
-  "consistency_diagnosis": {"before": {}, "differences": [], "strategy": "..."},
-  "asset_analysis": {"count": 0, "asset_ids": [], "palette": {}, "font": null, "notes": []},
-  "requirement_checklist": [{"id": "R1", "requirement": "...", "source": "...", "verified_by": "...", "target": []}],
-  "uncertainty": []
-}
-```
-
-字段约定：`requirement_checklist` 逐条给出「要求 → 来源 → 验证产物」，是"理解任务"的可核验证据；
-`unknowns` 与 `uncertainty` 必须如实列出缺失信息，不允许静默假设。
-
-## 5. `delivery_check.json`（交付自检）
-
-由 `scripts/run_all.py` 生成于 `output/audit/`：包含 `checks`（契约无缺失/无默认占位、
-SVG 可编辑、逐图文本零改动、守门全过、artifacts 存在）、`failed`、`all_pass`、`status` 与
-`steps`（11 步执行日志）。任一 `checks.pass=false` 时 `status` 必须为 `partial`。

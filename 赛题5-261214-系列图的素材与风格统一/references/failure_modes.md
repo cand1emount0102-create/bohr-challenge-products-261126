@@ -15,9 +15,9 @@
 | `output_contract` 字段缺失 | `_contract_report.missing` 非空 | 补真实值；不许改契约或写死字段 | failed/partial |
 | 契约字段被类型默认值占位 | `_contract_report.defaulted_by_type` 非空 | 用真实结果替换；不许交空数组/空串 | partial |
 | 工具不可用（PIL/生图/字体） | 报错或跳过预览 | 记 `tool_missing`，继续文本与 SVG 交付，不编造工具输出 | partial |
-| 脚本路径找不到（相对路径错误） | `run_all.py` 未运行或 `python scripts/...` 报 No such file | 一律使用 `SKILL_DIR` 绝对路径，见 `USAGE.md` §30 秒上手 | 修复后 success |
-| 对象无可靠图元锚点 | `asset_mapping.json#locators` 无该图条目、`task_analysis.json#uncertainty` 含 warning | 保留 `#object:<对象>` 语义定位，不猜位置、不改形；若 `task.md` 给出定位再补 `locators` | warning/partial |
-| 交付自检失败 | `audit/delivery_check.json#failed` 非空 | 按失败项定点修配置或映射后重跑 `run_all.py`，不得直接标 `success` | partial |
+| 对象无可靠锚点 | `anchor_status=unlocated`、locators 为空 | 按 `task.md` 补真实 `#shape:`/`#text:` 或资产形状族；补不到则如实记 `unlocated`，不猜位置 | partial（若影响对象落实） |
+| 映射资产引用无效 | `style_guard`「映射资产引用真实」失败 | 改为 `asset_library.json` 中的真实 `asset_id`（或 `palette.<键>`），不得写 `asset_01` 占位 | partial |
+| 同对象跨图着色不一致 | `style_guard`「对象着色跨图一致」失败 / `object_color_report.json` 出现多色 | 核对 `locators[图名]` 是否覆盖每张图，统一 `object → color` 后重跑 build | partial |
 
 ## 不要做的事
 
