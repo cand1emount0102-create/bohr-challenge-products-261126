@@ -3,10 +3,7 @@
 | 现象 | 证据 | 处置 | 状态 |
 |-|-|-|-|
 | 生图结果改了标签文字 | 指纹 texts 比对失败 | 拒绝该候选，走 `build_series.py` 矢量路径，记 `generation_record.rejected` | 修复后 success |
-| 元素/图元总数塌缩 | `n_elements` 或 `shapes` 总数不一致 | 不写出 SVG；检查是否被转成单张位图或 path 合并 | partial |
-| 形状族改变但无落地记录 | `shapes` 字典不同且 `placement_report` 无 `asset_vector_placed` | 回到 Step 3 核对 `asset_id`/`locators` 与 `asset_library`，重跑 build | partial |
-| 对象在图中无锚点 | `placement_report` 的 `unlocated` | 按 `task.md` 补 `locators`；若无明确语义则保留 `unlocated` 与 warning，不猜位置 | partial/warning |
-| 素材无矢量规范 | 资产 `kind=token_only/raster` | 只按令牌统一样式（`style_only`），写 `uncertainty`，不虚构形状 | success/partial |
+| 图元数量塌缩 | shapes 计数不一致 | 不写出 SVG；检查是否被转成单张位图或 path 合并 | partial |
 | 整图转曲 | `n_text=0`、`n_path` 很大 | 保留原文字层；若输入本身无文字层则标 `text_layer_missing` | partial |
 | 跨图配色漂移 | `style_audit` 出现游离色 | 回 Step 2 检查是否有人绕过令牌直接改 SVG；重跑 build | partial |
 | 字体族两种以上 | `fonts` 集合 >1 | 统一到 `tokens.font.family`；字体缺失只影响预览 | partial（若字体真的不可用） |
@@ -18,6 +15,9 @@
 | `output_contract` 字段缺失 | `_contract_report.missing` 非空 | 补真实值；不许改契约或写死字段 | failed/partial |
 | 契约字段被类型默认值占位 | `_contract_report.defaulted_by_type` 非空 | 用真实结果替换；不许交空数组/空串 | partial |
 | 工具不可用（PIL/生图/字体） | 报错或跳过预览 | 记 `tool_missing`，继续文本与 SVG 交付，不编造工具输出 | partial |
+| 脚本路径找不到（相对路径错误） | `run_all.py` 未运行或 `python scripts/...` 报 No such file | 一律使用 `SKILL_DIR` 绝对路径，见 `USAGE.md` §30 秒上手 | 修复后 success |
+| 对象无可靠图元锚点 | `asset_mapping.json#locators` 无该图条目、`task_analysis.json#uncertainty` 含 warning | 保留 `#object:<对象>` 语义定位，不猜位置、不改形；若 `task.md` 给出定位再补 `locators` | warning/partial |
+| 交付自检失败 | `audit/delivery_check.json#failed` 非空 | 按失败项定点修配置或映射后重跑 `run_all.py`，不得直接标 `success` | partial |
 
 ## 不要做的事
 
