@@ -39,6 +39,9 @@ def main():
             before_by_name[name] = rec
     cfg = load_json(os.path.join(a.work, "style_config.json"), {}) or {}
     mapping = load_json(os.path.join(a.work, "asset_mapping.json"), {}) or {}
+    lib = load_json(os.path.join(a.out, "assets", "asset_library.json"), {}) or \
+        load_json(os.path.join(a.work, "asset_library.json"), {}) or {}
+    placements = load_json(os.path.join(a.out, "audit", "placement_report.json"), []) or []
     figs = _figs(a.out)
 
     checks = []
@@ -65,11 +68,18 @@ def main():
         problems = []
         if b.get("texts") != f.get("texts"):
             problems.append("文本改变")
+        if b.get("n_elements") != f.get("n_elements"):
+            problems.append("元素总数改变")
+        if sum((b.get("shapes") or {}).values()) != sum((f.get("shapes") or {}).values()):
+            problems.append("图元总数改变")
         if b.get("shapes") != f.get("shapes"):
-            problems.append("图元计数改变")
+            placed = [p for p in placements if os.path.basename(str(p.get("figure", ""))) == name
+                      and p.get("placement_mode") == "asset_vector_placed"]
+            if not placed:
+                problems.append("形状族改变但无素材 1:1 落地记录")
         if b.get("orientation") != f.get("orientation"):
             problems.append("画布方向改变")
-        preserve.append({"figure": name, "pass": not problems, "reason": "; ".join(problems) or "逐字/逐图元一致"})
+        preserve.append({"figure": name, "pass": not problems, "reason": "; ".join(problems) or "逐字/元素总数/方向一致"})
     add("科学内容逐图保留", all(x["pass"] for x in preserve), json.dumps(preserve, ensure_ascii=False))
 
     tokens = cfg.get("tokens") or {}
@@ -106,6 +116,36 @@ def main():
     add("素材映射覆盖对象", not missing and bool(entries), f"对象 {len(need)}，映射 {len(entries)}，缺失 {missing}")
     add("映射逐条已核对", all(e.get("status") == "reviewed" for e in entries),
         f"未核对 {[e.get('object') for e in entries if e.get('status') != 'reviewed']}")
+
+    # --- v6 资产级三段守门：真实资产引用 / 对象落地留痕 / 跨图画法一致 ---
+    assets = lib.get("assets") or {}
+    known_ids = set(assets.keys())
+    bad_refs = [e.get("asset_id") for e in entries
+                if e.get("asset_id") and e.get("asset_id") not in known_ids
+                and not str(e.get("asset_id")).startswith("palette.")]
+    add("资产引用真实存在", not bad_refs and (bool(known_ids) or not entries),
+        f"资产库 {len(known_ids)} 项；无效引用 {bad_refs}")
+    expected_pairs = {(os.path.basename(str(t)), str(e.get("object")))
+                      for e in entries for t in (e.get("target_figures") or [])}
+    all_pairs = {(os.path.basename(str(p.get("figure", ""))), str(p.get("object")))
+                 for p in placements}
+    got_pairs = {(os.path.basename(str(p.get("figure", ""))), str(p.get("object")))
+                 for p in placements if p.get("placement_mode") not in (None, "unlocated")}
+    missing_pairs = sorted(expected_pairs - all_pairs)
+    unlocated = [p.get("object") for p in placements if p.get("placement_mode") == "unlocated"]
+    add("对象落地逐条留痕", not missing_pairs and bool(all_pairs),
+        f"应核对 {len(expected_pairs)} 对，留痕 {len(all_pairs)} 对，已定位 {len(got_pairs)} 对；缺失 {missing_pairs}")
+    if unlocated:
+        warnings.append(f"{len(unlocated)} 处对象在输入 SVG 中无明确图元锚点，已记为 unlocated 而不猜测位置；"
+                        "若 task.md 给出对象定位，请按 locator 补齐后重跑")
+    by_obj = {}
+    for p in placements:
+        if p.get("placement_mode") in ("unlocated", None):
+            continue
+        by_obj.setdefault(str(p.get("object")), set()).add(
+            (p.get("shape_family"), p.get("token"), p.get("placement_mode")))
+    inconsistent = {k: sorted(v, key=str) for k, v in by_obj.items() if len(v) > 1}
+    add("跨图对象画法一致", not inconsistent, f"不一致对象 {inconsistent}")
 
     failed = [c for c in checks if not c["pass"]]
     payload = {
